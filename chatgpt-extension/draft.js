@@ -43,9 +43,10 @@
   }
 
   function inputBox() {
-    const primary = document.querySelector("#prompt-textarea");
-    if (primary && (primary instanceof HTMLTextAreaElement || primary.isContentEditable) && primary.getClientRects().length) return primary;
-    return null;
+    const candidates = document.querySelectorAll("#prompt-textarea, textarea#mobile-composer-prompt, form textarea[name=prompt]");
+    return Array.from(candidates).find(editor =>
+      (editor instanceof HTMLTextAreaElement || editor.isContentEditable) &&
+      editor.getClientRects().length && !editor.disabled && !editor.readOnly);
   }
 
   function fillQuestion(editor, question) {
