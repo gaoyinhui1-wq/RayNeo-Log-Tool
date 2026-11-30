@@ -70,9 +70,9 @@ class GptAnalysisWindow(QWidget):
         self.question.setPlaceholderText(
             "必填，例如 14:20 眼镜升级卡在 60%，核对失败环节"
         )
+        form.addRow("要分析的问题", self.question)
         form.addRow("OpenAI API Key", self.key)
         form.addRow("模型", self.model)
-        form.addRow("要分析的问题", self.question)
 
         self.tabs = QTabWidget()
         self.preview = QPlainTextEdit()
@@ -184,7 +184,7 @@ class GptAnalysisWindow(QWidget):
         request.setHeader(
             QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json"
         )
-        request.setTransferTimeout(60_000)
+        request.setTransferTimeout(90_000)
         request.setAttribute(
             QNetworkRequest.Attribute.RedirectPolicyAttribute,
             QNetworkRequest.RedirectPolicy.ManualRedirectPolicy,

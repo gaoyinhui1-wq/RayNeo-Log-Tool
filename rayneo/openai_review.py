@@ -4,7 +4,7 @@ import json
 
 
 OPENAI_URL = "https://api.openai.com/v1/responses"
-DEFAULT_MODEL = "gpt-5-mini"
+DEFAULT_MODEL = "gpt-6.1-terra"
 ASSESSMENTS = ("有直接证据", "可能相关")
 INSTRUCTIONS = """
 你在复核 RayNeo 眼镜和手机 App 的产品日志。以用户输入的问题为准，可能涉及升级、充电、音频、相机、应用、网络、通知或连接。用简明的中文写最多两个与该问题最相关的发现。
@@ -42,7 +42,7 @@ def request_body(model, preview):
         "instructions": INSTRUCTIONS,
         "input": preview,
         "store": False,
-        "max_output_tokens": 2000,
+        "max_output_tokens": 6000,
         "text": {
             "format": {
                 "type": "json_schema",
@@ -53,7 +53,7 @@ def request_body(model, preview):
         },
     }
     if model == DEFAULT_MODEL:
-        payload["reasoning"] = {"effort": "low"}
+        payload["reasoning"] = {"effort": "medium"}
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
 

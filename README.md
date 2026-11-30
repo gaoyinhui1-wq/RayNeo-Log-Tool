@@ -6,7 +6,7 @@
 
 「工具 → GPT 分析」支持围绕指定问题复核日志，例如升级、应用崩溃、音频、充电、网络、通知或蓝牙。输入现象、时间或原始关键字，点击「筛选片段」。本机按问题和工具当前的时间范围筛选相关日志，并遮盖常见设备标识、凭据和消息正文。核对「待发片段」后点击「发送给 GPT」。结果在窗口的「GPT 结果」页展示，点击引用跳回原文件行。
 
-自备已启用 API 计费且允许使用所选模型的 OpenAI 项目 API Key，在窗口填写，或在启动前设置 `OPENAI_API_KEY`。工具内填写的 Key 仅在窗口内使用。默认模型为 `gpt-5-mini`，可修改。API 按项目计费。[OpenAI API Key](https://platform.openai.com/api-keys) · [API 计费说明](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform)
+自备已启用 API 计费且允许使用所选模型的 OpenAI 项目 API Key，在窗口填写，或在启动前设置 `OPENAI_API_KEY`。工具内填写的 Key 仅在窗口内使用。默认模型为 `gpt-6.1-terra`，可修改。API 按项目计费。[OpenAI API Key](https://platform.openai.com/api-keys) · [API 计费说明](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform)
 
 ## 1.8.2 预览
 
