@@ -364,6 +364,23 @@ def serve(directory):
                 from .log_scan import read_versions
 
                 send("result", data={"device_info": read_versions(request["paths"])})
+            elif operation in {"local_ai_setup", "local_ai"}:
+                from .diagnosis import analysis_windows
+                from .local_ai_service import install_model, review_logs
+
+                def local_progress(value, message):
+                    send("progress", value=value, message=message)
+
+                if operation == "local_ai_setup":
+                    data = install_model(request["port"], local_progress)
+                else:
+                    data = review_logs(
+                        request,
+                        analysis_windows(**request["scope"]),
+                        local_progress,
+                        progress_callback("筛选本地 AI 片段"),
+                    )
+                send("result", data=data)
             elif operation == "log_tables":
                 from .log_tables import read_log_tables
 

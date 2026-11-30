@@ -14,6 +14,7 @@ def run_checks():
     # Import optional codecs explicitly so the frozen build proves their DLLs
     # are usable, rather than only proving that the Qt main window can open.
     import lz4.frame
+    from socket import socket
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QApplication
@@ -123,6 +124,20 @@ def run_checks():
                 assert sample_pages["rate"].model.rows[0][3][3] == "0.01 KB/s"
                 assert sample_pages["mirrored"].model.rows[0][3][5] == "通知已显示"
                 checks.append("RSSI, ChannelRate, and mirrored ANCS pages")
+                # Probe an isolated local port so the packaged worker exercises
+                # the setup path without installing a model on the build runner.
+                with socket() as unused:
+                    unused.bind(("127.0.0.1", 0))
+                    with patch(
+                        "rayneo.local_ai_panel.OLLAMA_PORT", unused.getsockname()[1]
+                    ):
+                        window.open_local_ai_settings()
+                        panel = window.local_ai
+                        panel.setup_enable.click()
+                        wait_for(panel.setup_enable.isEnabled)
+                        assert "连不上本机 Ollama" in panel._setup_status.text()
+                        panel._setup.reject()
+                checks.append("local AI setup and isolated model worker")
                 assert not window.grab().isNull()
                 checks.extend(
                     ["filter hit metadata", "navigation and clipboard", "Qt rendering"]
@@ -137,6 +152,7 @@ def run_checks():
             window.search_worker,
             window.find_worker,
             window.decrypt_worker,
+            window.local_ai.worker,
         ):
             if worker is not None and worker.isRunning():
                 worker.requestInterruption()

@@ -218,6 +218,7 @@ class AppWindow(QMainWindow):
         )
         self.action(m_tool, "编辑异常判定规则...", None, self.open_rule_editor)
         self.action_analyze = self.action(m_tool, "开始分析", "F5", self.reanalyze)
+        self.action(m_tool, "本地 AI 设置…", None, self.open_local_ai_settings)
         self.action(m_tool, "配对／回连耗时", None, self.show_connection_timings)
         self.action(m_tool, "复制分析报告", None, self.copy_analysis)
 
@@ -592,6 +593,15 @@ class AppWindow(QMainWindow):
             self.results.addTab(panel, label)
             self.sample_panels[kind] = panel
         self._log_data_pages = (self.connection_timings, *self.sample_panels.values())
+        from .local_ai_panel import LocalAiPanel
+
+        self.local_ai = LocalAiPanel(self.results, self.settings)
+        self.local_ai.jump_requested.connect(self.goto)
+        self.local_ai.rerun_requested.connect(
+            lambda: self._request_local_ai(force=True)
+        )
+        self.local_ai.result_ready.connect(self._local_ai_ready)
+        self.results.addTab(self.local_ai, "本地 AI")
         navigation = QWidget()
         match_navigation = QHBoxLayout(navigation)
         match_navigation.setContentsMargins(1, 0, 3, 0)
@@ -815,6 +825,7 @@ class AppWindow(QMainWindow):
         self._reset_log_data_pages(
             any(path not in self._auxiliary_paths for path in files)
         )
+        self.local_ai.reset(any(path not in self._auxiliary_paths for path in files))
         self._file_incident_counts = {}
         self.raw_data = OrderedDict()
         self._line_index_cache.clear()
@@ -1250,6 +1261,7 @@ class AppWindow(QMainWindow):
         dialog.deleteLater()
         if not accepted:
             return
+        self.local_ai.reset(True)
         self.clear_filter_results()
         self.find_key = None
         self.find_offset = 0
@@ -1320,7 +1332,7 @@ class AppWindow(QMainWindow):
             return
         viewer_height, results_height = self.vsplit.sizes()
         total = viewer_height + results_height
-        if self.results.currentWidget() in self._log_data_pages:
+        if self.results.currentWidget() in (*self._log_data_pages, self.local_ai):
             target = min(174, total // 2)
             if results_height < target and self._log_data_pane_height is None:
                 self._log_data_pane_height = results_height
@@ -1392,22 +1404,76 @@ class AppWindow(QMainWindow):
         )
         self.lbl_status.setText(status)
         self.statusBar().showMessage(status)
+        if data.get("tables") is not None:
+            self._request_local_ai()
+
+    def open_local_ai_settings(self):
+        self.results.show()
+        self.results.setCurrentWidget(self.local_ai)
+        self.local_ai.open_settings()
+
+    def _local_ai_ready(self):
+        self.statusBar().showMessage("本地 AI 分析完成")
+        if self.results.currentWidget() is self.txt_analysis:
+            self.results.setCurrentWidget(self.local_ai)
+
+    def _analysis_scope(self):
+        mode = self.combo_mode.currentText()
+        start = end = None
+        if mode == "按测试周期分析":
+            start = self.period_start.dateTime().toPyDateTime()
+            end = self.period_end.dateTime().toPyDateTime()
+            if start >= end:
+                return None
+        try:
+            window = max(1, min(180, int(self.input_window.text())))
+        except ValueError:
+            window = 10
+        return {
+            "issue_times": self.issue_times(),
+            "window_minutes": window,
+            "analysis_mode": mode,
+            "range_start": start,
+            "range_end": end,
+        }
+
+    def _request_local_ai(self, force=False):
+        if (
+            not self.local_ai.enabled
+            or self._closing
+            or self._preview_pending
+            or self._version_pending
+            or self._analysis_pending
+        ):
+            return
+        paths = [
+            path for path in self.file_list_data if path not in self._auxiliary_paths
+        ]
+        if not paths:
+            return
+        scope = self._analysis_scope()
+        if scope is None:
+            self.local_ai.message("请先修正分析的起止时间。")
+            return
+        anchors = {}
+        for item in sorted(
+            self.incidents, key=lambda item: item.get("priority", 0), reverse=True
+        )[:60]:
+            anchors.setdefault(item["full_path"], []).append(item["line"])
+        self.local_ai.run(
+            {"paths": paths, "scope": scope, "anchors": anchors},
+            (self._input_generation, scope),
+            force=force,
+        )
 
     def start_analysis(self, paths, is_file_list, prepared=None):
         if self._busy():
             self.statusBar().showMessage("当前打开/分析任务尚未结束")
             return
-        start = end = None
-        if self.combo_mode.currentText() == "按测试周期分析":
-            start = self.period_start.dateTime().toPyDateTime()
-            end = self.period_end.dateTime().toPyDateTime()
-            if start >= end:
-                QMessageBox.warning(self, "时间范围错误", "结束时间必须晚于开始时间")
-                return
-        try:
-            window = max(1, min(180, int(self.input_window.text())))
-        except ValueError:
-            window = 10
+        scope = self._analysis_scope()
+        if scope is None:
+            QMessageBox.warning(self, "时间范围错误", "结束时间必须晚于开始时间")
+            return
         if not self._log_tables_current:
             self._set_log_tables_loading()
         self.lbl_status.setText("分析中...")
@@ -1422,11 +1488,7 @@ class AppWindow(QMainWindow):
             operation="diagnose",
             paths=self.file_list_data or paths,
             auxiliary_paths=list(self._auxiliary_paths),
-            issue_times=self.issue_times(),
-            window_minutes=window,
-            analysis_mode=self.combo_mode.currentText(),
-            range_start=start,
-            range_end=end,
+            **scope,
             device_info=self.device_info,
             refresh_tables=not self._log_tables_current,
             rules_path=str(rule_config.RULES_PATH),
@@ -1536,7 +1598,10 @@ class AppWindow(QMainWindow):
         keep_filter = self.results.currentIndex() == 2 and (
             self.match_model.search_spec is not None or not self.btn_filter.isEnabled()
         )
-        if not keep_filter and self.results.currentWidget() not in self._log_data_pages:
+        if not keep_filter and self.results.currentWidget() not in (
+            *self._log_data_pages,
+            self.local_ai,
+        ):
             self.results.setCurrentIndex(0)
             self.results.show()
         if self.current_file is None and self.file_list_data:
@@ -1562,6 +1627,7 @@ class AppWindow(QMainWindow):
         self.statusBar().showMessage(message)
         if errs:
             self.lbl_status.setToolTip("\n".join(errs[:30]))
+        self._request_local_ai()
 
     def _update_file_incident_counts(self, counts):
         previous = self._file_incident_counts
@@ -2125,6 +2191,7 @@ class AppWindow(QMainWindow):
             event.ignore()
             return
         self._closing = True
+        self.local_ai.shutdown()
         running = [
             w
             for w in (
@@ -2135,6 +2202,7 @@ class AppWindow(QMainWindow):
                 self.preview_worker,
                 self.version_worker,
                 self.file_read_worker,
+                self.local_ai.worker,
             )
             if w is not None and w.isRunning()
         ]
