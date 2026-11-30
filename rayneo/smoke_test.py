@@ -19,6 +19,7 @@ def run_checks():
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QApplication
     from . import __version__
+    from .web_handoff_dialog import extension_directory
     from .window import AppWindow
 
     payload = b"RayNeo packaged codec check"
@@ -81,6 +82,16 @@ def run_checks():
                 assert window.device_info.get("App版本") == "1.2.3"
                 assert window.device_info.get("RayneoNet SDK") == "v4.5.6"
                 checks.append("file import, preview and device versions")
+                manifest = extension_directory() / "manifest.json"
+                assert (
+                    json.loads(manifest.read_text(encoding="utf-8"))["manifest_version"]
+                    == 3
+                )
+                window.open_web_handoff()
+                assert window.web_handoff.isVisible()
+                assert not window.web_handoff.send.isEnabled()
+                window.web_handoff.reject()
+                checks.append("ChatGPT handoff dialog and bundled browser extension")
                 window.reanalyze()
                 wait_for(lambda: not window._busy() and window.file_read_worker is None)
                 assert window.has_analyzed and window.incidents

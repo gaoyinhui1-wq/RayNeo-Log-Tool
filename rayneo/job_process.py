@@ -364,6 +364,18 @@ def serve(directory):
                 from .log_scan import read_versions
 
                 send("result", data={"device_info": read_versions(request["paths"])})
+            elif operation == "web_handoff":
+                from .diagnosis import analysis_windows
+                from .web_handoff import prepare_web_bundle
+
+                data = prepare_web_bundle(
+                    request["paths"],
+                    analysis_windows(**request["scope"]),
+                    request["anchors"],
+                    request["question"],
+                    progress_callback("准备网页版附件"),
+                )
+                send("result", data=data)
             elif operation in {"local_ai_setup", "local_ai"}:
                 from .diagnosis import analysis_windows
                 from .local_ai_service import install_model, review_logs

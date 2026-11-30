@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "RayNeo 日志转入 ChatGPT",
+  "version": "1.0.0",
+  "description": "将明确选择转入的 RayNeo 日志和问题带到 ChatGPT 草稿。",
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {"service_worker": "bridge.js"},
+  "content_scripts": [
+    {"matches": ["https://chatgpt.com/*"], "js": ["draft.js"], "run_at": "document_idle"}
+  ]
+}

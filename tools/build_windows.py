@@ -66,10 +66,14 @@ def main():
     if not executable.is_file():
         raise RuntimeError(f"PyInstaller did not create {executable}")
     shutil.copy2(ROOT / "异常判定规则.json", bundle / "异常判定规则.json")
+    shutil.copytree(
+        ROOT / "chatgpt-extension", bundle / "chatgpt-extension", dirs_exist_ok=True
+    )
     (bundle / "使用说明.txt").write_text(
         "双击 RayNeo_Log_Tool.exe 启动，无需安装 Python。\n"
         "请完整解压并保留所有文件及 _internal 文件夹。\n"
         "异常判定规则.json 可以编辑，保存后重新分析生效。\n"
+        "网页版转入请按 chatgpt-extension 文件夹里的安装说明操作一次。\n"
         "项目：https://github.com/gaoyinhui1-wq/RayNeo-Log-Tool\n",
         encoding="utf-8",
     )

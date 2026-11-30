@@ -7,6 +7,7 @@ on:
     paths:
       - 'rayneo/**'
       - 'assets/**'
+      - 'chatgpt-extension/**'
       - 'tests/**'
       - 'tools/build_windows*'
       - 'RayNeo_Log_Tool.py'
@@ -41,6 +42,10 @@ jobs:
           python -m pip install "pyinstaller>=6.10,<7"
       - name: Run regression tests
         run: python tools/run_ci_tests.py
+      - name: Check browser extension scripts
+        run: |
+          node --check chatgpt-extension/bridge.js
+          node --check chatgpt-extension/draft.js
       - name: Build and smoke-test the Windows EXE
         run: python tools/build_windows.py
       - name: Upload portable Windows application

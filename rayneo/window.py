@@ -114,6 +114,7 @@ class AppWindow(QMainWindow):
         self.prepared_payload = None
         self.available_dates = []
         self.device_info = {}
+        self.web_handoff = None
         self.settings = (
             settings if settings is not None else QSettings("RayNeo", "Log Tool")
         )
@@ -218,6 +219,7 @@ class AppWindow(QMainWindow):
         )
         self.action(m_tool, "编辑异常判定规则...", None, self.open_rule_editor)
         self.action_analyze = self.action(m_tool, "开始分析", "F5", self.reanalyze)
+        self.action(m_tool, "转入 ChatGPT 网页…", "Ctrl+Shift+G", self.open_web_handoff)
         self.action(m_tool, "本地 AI 设置…", None, self.open_local_ai_settings)
         self.action(m_tool, "配对／回连耗时", None, self.show_connection_timings)
         self.action(m_tool, "复制分析报告", None, self.copy_analysis)
@@ -262,6 +264,11 @@ class AppWindow(QMainWindow):
             "选择本地日志文件或文件夹，解密/解压到指定目录（Ctrl+Shift+D）",
         )
         self.btn_decrypt.setObjectName("DecryptButton")
+        self.btn_web_handoff = add_btn(
+            "转入 ChatGPT",
+            self.open_web_handoff,
+            "填写问题，把已解压的日志转入 ChatGPT 网页（Ctrl+Shift+G）",
+        )
         self.btn_new_note = add_btn(
             "新建笔记", self.notes.new_note, "Ctrl+N 新建分析笔记"
         )
@@ -277,6 +284,7 @@ class AppWindow(QMainWindow):
             self.btn_analyze,
             self.btn_cancel,
             self.btn_decrypt,
+            self.btn_web_handoff,
             self.btn_new_note,
             self.btn_float_search,
             self.btn_float_results,
@@ -285,6 +293,7 @@ class AppWindow(QMainWindow):
         )
         self._toolbar_labels = (
             (self.btn_decrypt, "解密/解压", "解密"),
+            (self.btn_web_handoff, "转入 ChatGPT", "GPT"),
             (self.btn_new_note, "新建笔记", "笔记"),
             (self.btn_float_search, "悬浮搜索", "浮搜"),
             (self.btn_float_results, "悬浮结果", "浮窗"),
@@ -804,6 +813,8 @@ class AppWindow(QMainWindow):
             self.lbl_status.setText("打开失败")
             QMessageBox.warning(self, "打开失败", result["error"])
             return
+        if self.web_handoff is not None:
+            self.web_handoff.reset_input()
         self.clear_filter_results()
         self._analysis_session.stop()
         self._input_generation += 1
@@ -1262,6 +1273,8 @@ class AppWindow(QMainWindow):
         if not accepted:
             return
         self.local_ai.reset(True)
+        if self.web_handoff is not None:
+            self.web_handoff.reset_input()
         self.clear_filter_results()
         self.find_key = None
         self.find_offset = 0
@@ -1406,6 +1419,37 @@ class AppWindow(QMainWindow):
         self.statusBar().showMessage(status)
         if data.get("tables") is not None:
             self._request_local_ai()
+
+    def open_web_handoff(self):
+        if self._preview_pending:
+            self.statusBar().showMessage("请等待日志解包完成")
+            return
+        paths = [
+            path for path in self.file_list_data if path not in self._auxiliary_paths
+        ]
+        if not paths:
+            self.statusBar().showMessage("请先打开要转入 ChatGPT 的文本日志")
+            return
+        scope = self._analysis_scope()
+        if scope is None:
+            QMessageBox.warning(self, "时间范围错误", "结束时间必须晚于开始时间")
+            return
+        if self.web_handoff is None:
+            from .web_handoff_dialog import WebHandoffDialog
+
+            self.web_handoff = WebHandoffDialog(self)
+        anchors = {}
+        for item in sorted(
+            self.incidents, key=lambda item: item.get("priority", 0), reverse=True
+        )[:60]:
+            anchors.setdefault(item["full_path"], []).append(item["line"])
+        mode = scope["analysis_mode"]
+        title = "全部时间" if mode in ("全部日志", "通知异常") else mode
+        self.web_handoff.show_for(
+            {"paths": paths, "scope": scope, "anchors": anchors},
+            self.current_file,
+            title,
+        )
 
     def open_local_ai_settings(self):
         self.results.show()
@@ -2192,6 +2236,8 @@ class AppWindow(QMainWindow):
             return
         self._closing = True
         self.local_ai.shutdown()
+        if self.web_handoff is not None:
+            self.web_handoff.shutdown()
         running = [
             w
             for w in (
@@ -2203,6 +2249,7 @@ class AppWindow(QMainWindow):
                 self.version_worker,
                 self.file_read_worker,
                 self.local_ai.worker,
+                self.web_handoff.worker if self.web_handoff is not None else None,
             )
             if w is not None and w.isRunning()
         ]

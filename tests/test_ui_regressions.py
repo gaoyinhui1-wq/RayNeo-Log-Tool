@@ -38,6 +38,7 @@ class GuiRegressionTests(GuiCase):
         self.assertTrue(self.win.btn_new_note.isVisible())
         toolbar = self.win.btn_decrypt.parent()
         for button in (
+            self.win.btn_web_handoff,
             self.win.btn_new_note,
             self.win.btn_float_search,
             self.win.btn_float_results,

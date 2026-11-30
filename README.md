@@ -2,6 +2,14 @@
 
 基于你提供的 `RayNeo_Log_Tool.py` 和 `异常判定规则.json` 修改的桌面日志工具。程序只有一个启动入口，日志在本机处理，无需部署服务或配置数据库。原始上传文件与 ADClose 仓库均未修改。
 
+## 1.8.4 预览
+
+在默认的 Edge 或 Chrome 登录 ChatGPT。首次在浏览器扩展管理页开启开发人员模式，加载下载包里的 `chatgpt-extension` 文件夹。[Chrome 加载扩展说明](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
+
+之后导入日志，点首行的「转入 ChatGPT」（Ctrl+Shift+G），填写问题，确认转入。浏览器扩展把问题和一份 TXT 附件带到网页草稿，核对附件上传完成后在网页发送。发送使用当前 ChatGPT 账号的文件上传额度。[ChatGPT 附件说明](https://help.openai.com/en/articles/8555545-uploading-files-and-audio-to-chatgpt)
+
+默认合并已解压的文本日志，也可以只选当前文件或使用主界面设置的时间范围。超过 1.25 MB 的内容按问题及时间范围取相关原文片段，草稿会标明取样范围。传输凭据有效期为三分钟，并且只可读取一次。
+
 ## 1.8.3 预览
 
 免费本地 AI 可以在导入日志后自动运行。在下方点「本地 AI → 设置」，首次安装并打开 Ollama，点击「启用自动分析」。工具会检查并下载 `qwen3:4b`（约 2.5 GB），之后每次导入都自动分析。默认分析问题可选填，留空时找证据最充分的异常。结果显示在「本地 AI」，点击文件行号查看原文。[Ollama Windows 安装](https://ollama.com/download/windows) · [Qwen3 模型](https://ollama.com/library/qwen3)
