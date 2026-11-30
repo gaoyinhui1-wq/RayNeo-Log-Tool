@@ -16,6 +16,7 @@ def run_checks():
     import lz4.frame
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from PyQt6.QtCore import QSettings
+    from PyQt6.QtNetwork import QSslSocket
     from PyQt6.QtWidgets import QApplication
     from . import __version__
     from .window import AppWindow
@@ -123,6 +124,17 @@ def run_checks():
                 assert sample_pages["rate"].model.rows[0][3][3] == "0.01 KB/s"
                 assert sample_pages["mirrored"].model.rows[0][3][5] == "通知已显示"
                 checks.append("RSSI, ChannelRate, and mirrored ANCS pages")
+                window.open_gpt_analysis()
+                gpt = window._gpt_window
+                assert not gpt.send.isEnabled()
+                gpt.question.setText("14:00 ANCS 订阅失败原因")
+                gpt.prepare.click()
+                wait_for(gpt.send.isEnabled)
+                assert "ANCS subscribe failed" in gpt.preview.toPlainText()
+                assert QSslSocket.supportsSsl()
+                gpt.close()
+                wait_for(lambda: window._gpt_window is None)
+                checks.append("GPT question, local evidence preview, and TLS support")
                 assert not window.grab().isNull()
                 checks.extend(
                     ["filter hit metadata", "navigation and clipboard", "Qt rendering"]

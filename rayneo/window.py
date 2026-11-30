@@ -114,6 +114,7 @@ class AppWindow(QMainWindow):
         self.prepared_payload = None
         self.available_dates = []
         self.device_info = {}
+        self._gpt_window = None
         self.settings = (
             settings if settings is not None else QSettings("RayNeo", "Log Tool")
         )
@@ -218,6 +219,7 @@ class AppWindow(QMainWindow):
         )
         self.action(m_tool, "编辑异常判定规则...", None, self.open_rule_editor)
         self.action_analyze = self.action(m_tool, "开始分析", "F5", self.reanalyze)
+        self.action(m_tool, "GPT 分析…", None, self.open_gpt_analysis)
         self.action(m_tool, "配对／回连耗时", None, self.show_connection_timings)
         self.action(m_tool, "复制分析报告", None, self.copy_analysis)
 
@@ -794,6 +796,8 @@ class AppWindow(QMainWindow):
             self.lbl_status.setText("打开失败")
             QMessageBox.warning(self, "打开失败", result["error"])
             return
+        if self._gpt_window is not None:
+            self._gpt_window.close()
         self.clear_filter_results()
         self._analysis_session.stop()
         self._input_generation += 1
@@ -1250,6 +1254,8 @@ class AppWindow(QMainWindow):
         dialog.deleteLater()
         if not accepted:
             return
+        if self._gpt_window is not None:
+            self._gpt_window.close()
         self.clear_filter_results()
         self.find_key = None
         self.find_offset = 0
@@ -1393,21 +1399,69 @@ class AppWindow(QMainWindow):
         self.lbl_status.setText(status)
         self.statusBar().showMessage(status)
 
-    def start_analysis(self, paths, is_file_list, prepared=None):
-        if self._busy():
-            self.statusBar().showMessage("当前打开/分析任务尚未结束")
-            return
+    def _analysis_scope(self):
+        mode = self.combo_mode.currentText()
         start = end = None
-        if self.combo_mode.currentText() == "按测试周期分析":
+        if mode == "按测试周期分析":
             start = self.period_start.dateTime().toPyDateTime()
             end = self.period_end.dateTime().toPyDateTime()
             if start >= end:
                 QMessageBox.warning(self, "时间范围错误", "结束时间必须晚于开始时间")
-                return
+                return None
         try:
             window = max(1, min(180, int(self.input_window.text())))
         except ValueError:
             window = 10
+        return {
+            "issue_times": self.issue_times(),
+            "window_minutes": window,
+            "analysis_mode": mode,
+            "range_start": start,
+            "range_end": end,
+        }
+
+    def open_gpt_analysis(self):
+        if self._gpt_window is not None:
+            self._gpt_window.raise_()
+            self._gpt_window.activateWindow()
+            return
+        if self._preview_pending:
+            self.statusBar().showMessage("请等待日志导入完成")
+            return
+        paths = [
+            path for path in self.file_list_data if path not in self._auxiliary_paths
+        ]
+        if not paths:
+            self.statusBar().showMessage("请先打开要分析的文本日志")
+            return
+        scope = self._analysis_scope()
+        if scope is None:
+            return
+        from .gpt_dialog import GptAnalysisWindow
+
+        anchors = {}
+        for item in sorted(
+            self.incidents, key=lambda x: x.get("priority", 0), reverse=True
+        )[:80]:
+            anchors.setdefault(item["full_path"], []).append(item["line"])
+        request = {
+            "operation": "gpt_evidence",
+            "paths": paths,
+            "scope": scope,
+            "anchors": anchors,
+        }
+        window = GptAnalysisWindow(self, request, scope["analysis_mode"])
+        window.destroyed.connect(lambda *_: setattr(self, "_gpt_window", None))
+        self._gpt_window = window
+        window.show()
+
+    def start_analysis(self, paths, is_file_list, prepared=None):
+        if self._busy():
+            self.statusBar().showMessage("当前打开/分析任务尚未结束")
+            return
+        scope = self._analysis_scope()
+        if scope is None:
+            return
         if not self._log_tables_current:
             self._set_log_tables_loading()
         self.lbl_status.setText("分析中...")
@@ -1422,11 +1476,7 @@ class AppWindow(QMainWindow):
             operation="diagnose",
             paths=self.file_list_data or paths,
             auxiliary_paths=list(self._auxiliary_paths),
-            issue_times=self.issue_times(),
-            window_minutes=window,
-            analysis_mode=self.combo_mode.currentText(),
-            range_start=start,
-            range_end=end,
+            **scope,
             device_info=self.device_info,
             refresh_tables=not self._log_tables_current,
             rules_path=str(rule_config.RULES_PATH),
@@ -2125,6 +2175,10 @@ class AppWindow(QMainWindow):
             event.ignore()
             return
         self._closing = True
+        if self._gpt_window is not None and not self._gpt_window.close():
+            event.ignore()
+            QTimer.singleShot(75, self.close)
+            return
         running = [
             w
             for w in (

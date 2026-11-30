@@ -364,6 +364,19 @@ def serve(directory):
                 from .log_scan import read_versions
 
                 send("result", data={"device_info": read_versions(request["paths"])})
+            elif operation == "gpt_evidence":
+                from .diagnosis import analysis_windows
+                from .gpt_evidence import prepare_gpt_evidence
+
+                windows = analysis_windows(**request["scope"])
+                evidence = prepare_gpt_evidence(
+                    request["paths"],
+                    windows,
+                    request["anchors"],
+                    request["question"],
+                    progress_callback("按问题筛选片段"),
+                )
+                send("result", data=evidence)
             elif operation == "log_tables":
                 from .log_tables import read_log_tables
 
