@@ -64,10 +64,9 @@ class LinkTimeline:
         self.lanes = OrderedDict()
         self.finished = None
 
-    def observe(self, number, line, time, device):
+    def observe(self, number, line, lower, time, device):
         if time is None or not self.in_scope(time):
             return
-        lower = line.lower()
         if not any(marker in lower for marker in LINK_MARKERS):
             return
         acl, rnlink = ACL_STATE.search(line), RNLINK_STATE.search(line)

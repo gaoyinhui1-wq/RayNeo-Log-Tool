@@ -6,6 +6,7 @@ from collections import defaultdict, deque
 from datetime import timedelta
 
 from .diagnosis_timeline import ACL_STATE, RNLINK_AUTH, note
+from .indexing import regex_prefilter
 from .link_diagnostics import ANCS_SCOPE, MANUAL, NOTIFY_SCOPE, _recovers
 
 
@@ -60,6 +61,9 @@ TRANSPORT_CONTEXT = re.compile(
     r"user.disconnect|disconnectsource|unbond|remove bond|shutdown|poweredoff|poweroff|主动断开|手动断开|眼镜关机",
     re.I,
 )
+transport_candidate = regex_prefilter(
+    MANUAL, ACL_STATE, BLE_DOWN, BLE_UP, RNLINK_DOWN, RNLINK_AUTH, RNLINK_UP
+)
 
 
 NOTIFICATION_MARKERS = (
@@ -75,9 +79,10 @@ LINK_FAILURES = {"notification", "ancs", "ancs_data"}
 MATCH_WINDOW = timedelta(seconds=30)
 
 
-def transport_changes(line):
+def transport_changes(line, lower):
     if (
-        not TRANSPORT_CONTEXT.search(line)
+        not transport_candidate(lower)
+        or not TRANSPORT_CONTEXT.search(line)
         or ANCS_SCOPE.search(line)
         or NOTIFY_SCOPE.search(line)
         or GLASSES_SCOPE.search(line)
@@ -108,12 +113,12 @@ class NotificationLinks:
         self._changes = deque(maxlen=32_768)
         self._device_by_path = defaultdict(set)
 
-    def observe(self, path, number, line, time, device):
+    def observe(self, path, number, line, lower, time, device):
         if device:
             devices = self._device_by_path[path]
             if len(devices) < 2:
                 devices.add(device)
-        changes = transport_changes(line)
+        changes = transport_changes(line, lower)
         if changes:
             entry = note(time, path, number, "", line)
             for channel, state in changes:

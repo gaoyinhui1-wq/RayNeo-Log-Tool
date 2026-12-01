@@ -60,7 +60,10 @@ def run_checks():
                 "2026-01-01 09:59:59 [App] appVersion=1.2.3, sdkVersion=4.5.6, androidVersion=15\n"
                 "2026-01-01 10:00:00 [System] Bluetooth stack crashed\n"
                 "2026-01-01 10:00:00.500 ANCS subscribe failed\n"
-                "2026-01-01 10:00:01 [INFO] disconnect then DISCONNECT\n"
+                "2026-01-01 10:00:01 [INFO] disconnect then "
+                + "x"
+                * 3000
+                + " DISCONNECT\n"
                 "2026-01-01 10:01:00.100 auto reconnect trigger deviceId=test\n"
                 "2026-01-01 10:01:01.250 BLE physical connect success deviceId=test\n"
                 "2026-01-01 10:01:02.500 BLE RSSI=-51 deviceId=test\n"
@@ -99,6 +102,13 @@ def run_checks():
                 )
                 assert len(window.match_model.rows) == 1
                 assert len(window.match_model.row_spans(0)) == 2
+                bar = window.match_scroll
+                assert bar.maximum() > 1024
+                bar.setValue(bar.maximum())
+                visible = window.match_model.row_text(0, bar.value(), 4096)
+                assert visible and visible[-1] == "T"
+                assert not window.tbl_matches.grab().isNull()
+                checks.append("horizontal scrolling to the end of a long filter result")
                 window.match_clicked(window.match_model.index(0, 2))
                 window.viewer.copy()
                 assert app.clipboard().text() == "disconnect"

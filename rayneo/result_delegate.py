@@ -18,30 +18,25 @@ from .matching import (
 
 
 class MatchHighlightDelegate(QStyledItemDelegate):
+    def __init__(self, view, scroll):
+        super().__init__(view)
+        self.scroll = scroll
+
     def paint(self, painter, option, index):
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         model = index.model()
         spans = model.row_spans(index.row())
-        if not spans:
-            super().paint(painter, option, index)
-            return
         style = opt.widget.style() if opt.widget else QApplication.style()
         rect = style.subElementRect(
             QStyle.SubElement.SE_ItemViewItemText, opt, opt.widget
         )
-        raw = opt.text
-        # Bound GUI layout work even when the source contains multi-MB lines.
-        # The full raw line stays in the model and tooltip for exact navigation.
-        candidate = raw[:8192] + ("…" if len(raw) > 8192 else "")
-        shown = opt.fontMetrics.elidedText(
-            candidate, Qt.TextElideMode.ElideRight, max(0, rect.width())
+        start = self.scroll.value()
+        # Shape only a screenful. The source offset stays in Unicode code points.
+        limit = (
+            4 * max(1, rect.width()) // max(1, opt.fontMetrics.averageCharWidth()) + 16
         )
-        prefix = 0
-        for a, b in zip(raw, shown):
-            if a != b:
-                break
-            prefix += 1
+        shown = model.row_text(index.row(), start, limit)
         layout = QTextLayout(shown, opt.font)
         text_option = QTextOption()
         text_option.setWrapMode(QTextOption.WrapMode.NoWrap)
@@ -50,7 +45,7 @@ class MatchHighlightDelegate(QStyledItemDelegate):
         formats, points = [], []
         utf16 = utf16_index_map(shown)
         selected = bool(opt.state & QStyle.StateFlag.State_Selected)
-        for a, b in clipped_spans(spans, 0, prefix):
+        for a, b in clipped_spans(spans, start, start + len(shown)):
             if a == b:
                 points.append(utf16[a] if utf16 is not None else a)
                 continue

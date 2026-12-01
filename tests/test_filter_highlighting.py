@@ -6,7 +6,10 @@ import re
 import unittest
 from unittest.mock import patch
 
+from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtGui import QColor
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QStyle, QStyleOptionSlider
 from rayneo.matching import (
     SearchSpec,
     match_spans,
@@ -301,18 +304,54 @@ class FilterHighlightTests(GuiCase):
             self.win.match_clicked(self.win.match_model.index(55, 2))
         self.assertEqual(self.win.viewer.selected_text(), "disconnect")
 
-    def test_long_elided_rows_and_zero_width_markers_render_without_changing_raw(self):
+    def test_long_rows_and_zero_width_markers_render_without_changing_raw(self):
         self.load("😀 <tag>& disconnect " + "x" * 100000)
         self.filter()
         self.assertFalse(self.cell_image(False).isNull())
         self.assertLess(len(self.win.match_model.rows[0][2]), 8300)
-        self.assertIn("长行", self.win.match_model.rows[0][2])
         self.assertEqual(len(self.win.viewer._log), 100020)
         self.filter(r"(?=disconnect)", regex=True)
         image = self.cell_image(True)
         self.assertGreater(self.color_count(image, HIT_FOREGROUND), 5)
         self.win.match_clicked(self.win.match_model.index(0, 2))
         self.assertEqual(self.win.viewer._column, 9)
+
+    def test_drag_right_reveals_a_unicode_hit_at_the_end_of_a_long_result(self):
+        raw = "中😀" * 15000 + "disconnect"
+        self.load("first disconnect\n" + raw + "\n")
+        self.filter()
+        self.cell_image(False)
+        bar = self.win.match_scroll
+        self.assertTrue(bar.isVisible())
+        self.assertGreater(bar.maximum(), 1024)
+        option = QStyleOptionSlider()
+        option.initFrom(bar)
+        option.orientation = Qt.Orientation.Horizontal
+        option.minimum, option.maximum = bar.minimum(), bar.maximum()
+        option.pageStep = bar.pageStep()
+        slider = bar.style().subControlRect(
+            QStyle.ComplexControl.CC_ScrollBar,
+            option,
+            QStyle.SubControl.SC_ScrollBarSlider,
+            bar,
+        )
+        start = slider.center()
+        end = QPoint(bar.width() - 1, start.y())
+        table = self.win.tbl_matches
+        index = self.win.match_model.index(1, 2)
+        gutter = table.visualRect(self.win.match_model.index(1, 0))
+        QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(bar, end)
+        QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, pos=end)
+        self.app.processEvents()
+        self.assertEqual(bar.value(), bar.maximum())
+        self.assertEqual(table.visualRect(self.win.match_model.index(1, 0)), gutter)
+        model = self.win.match_model
+        for start, end in ((1000, 1060), (5110, 5140), (30000, len(raw))):
+            self.assertEqual(model.row_text(1, start, end - start), raw[start:end])
+        image = table.viewport().grab(table.visualRect(index)).toImage()
+        self.assertGreater(self.color_count(image, HIT_BACKGROUND), 20)
+        self.assertEqual(self.win.viewer.current_line_col()[0], 1)
 
     def test_old_callback_after_clear_cannot_restore_marks(self):
         self.load("disconnect")

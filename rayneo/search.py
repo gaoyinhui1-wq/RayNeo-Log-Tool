@@ -130,6 +130,7 @@ class MatchResultModel(QAbstractTableModel):
         self.search_spec = None
         self.highlights = ()
         self.first_matches = ()
+        self.longest_line = 0
 
     def set_rows(self, rows):
         previous = self.rows
@@ -138,6 +139,11 @@ class MatchResultModel(QAbstractTableModel):
         self.search_spec = getattr(rows, "spec", None)
         self.highlights = tuple(getattr(rows, "spans", ()))
         self.first_matches = tuple(getattr(rows, "first_matches", ()))
+        self.longest_line = (
+            rows.longest
+            if isinstance(rows, DiskMatchRows)
+            else max((len(text) for _, _, text in rows), default=0)
+        )
         self._name_cache = {}
         self.endResetModel()
         if isinstance(previous, DiskMatchRows) and previous is not rows:
@@ -147,6 +153,11 @@ class MatchResultModel(QAbstractTableModel):
         if isinstance(self.rows, DiskMatchRows):
             return self.rows.row_spans(row)
         return self.highlights[row] if 0 <= row < len(self.highlights) else ()
+
+    def row_text(self, row, start, limit):
+        if isinstance(self.rows, DiskMatchRows):
+            return self.rows.row_text(row, start, limit)
+        return self.rows[row][2][start : start + limit]
 
     def first_match(self, row):
         if isinstance(self.rows, DiskMatchRows):
@@ -178,18 +189,18 @@ class MatchResultModel(QAbstractTableModel):
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
             return None
-        path, number, raw = self.rows[index.row()]
         c = index.column()
+        if role == Qt.ItemDataRole.BackgroundRole and c == 2:
+            return QBrush(QColor("#DDF4FF"))
+        if role == Qt.ItemDataRole.TextAlignmentRole and c == 1:
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            return None
+        path, number, raw = self.rows[index.row()]
         if role == Qt.ItemDataRole.DisplayRole:
             if c == 0:
                 if path not in self._name_cache:
                     self._name_cache[path] = os.path.basename(path)
                 return self._name_cache[path]
             return str(number) if c == 1 else raw
-        if role == Qt.ItemDataRole.BackgroundRole and c == 2:
-            return QBrush(QColor("#DDF4FF"))
-        if role == Qt.ItemDataRole.TextAlignmentRole and c == 1:
-            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        if role == Qt.ItemDataRole.ToolTipRole:
-            return raw if c == 2 else path
-        return None
+        return raw if c == 2 else path

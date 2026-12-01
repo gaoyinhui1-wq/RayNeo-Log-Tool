@@ -11,7 +11,7 @@ from .connection_timing import (
 )
 from .diagnosis_timeline import LINK_MARKERS, LinkTimeline, diagnosis_report, note
 from .ingestion import _is_glasses_metadata_only, _is_glasses_side_path, scan_text_file
-from .indexing import required_regex_seeds
+from .indexing import regex_search, required_regex_seeds
 from .link_diagnostics import (
     ACK,
     ANCS_FAILURE,
@@ -19,12 +19,12 @@ from .link_diagnostics import (
     BLE_FAIL,
     MANUAL,
     MESSAGE_ID,
-    NEGATIVE,
+    negative_match,
     NORMAL_NOTIFY,
     NOTIFY_FAILURE,
     NOTIFY_SCOPE,
     _recovers,
-    PAYLOAD,
+    payload_match,
     RECOVERY,
     _device,
 )
@@ -119,6 +119,20 @@ LINK_RSSI = re.compile(
     r"\b(?:didReadRSSI|deviceRssi|bleRssi|BLE|Bluetooth|GATT|RNLink)\b",
     re.I,
 )
+controller_match = regex_search(CONTROLLER)
+stack_exit_match = regex_search(PHONE_STACK)
+process_match = regex_search(PROCESS)
+android_fatal_match = regex_search(ANDROID_FATAL)
+system_fatal_match = regex_search(SYSTEM_FATAL)
+native_fatal_match = regex_search(NATIVE_FATAL)
+pair_failure_match = regex_search(PAIR_ENCRYPTION_FAILURE)
+version_exchange_match = regex_search(VERSION_EXCHANGE)
+spp_failure_match = regex_search(SSP_FAILURE)
+manual_match = regex_search(MANUAL)
+rssi_match = regex_search(RSSI_RE)
+ble_failure_match = regex_search(BLE_FAIL)
+muted_or_replay_match = regex_search(MUTED_OR_REPLAY)
+
 MARKERS = (
     "hardware",
     "self-test",
@@ -368,11 +382,12 @@ def scan_causes(
             low = raw.lower()
             notification_cue = "ancs" in low or "notification" in low or "通知" in raw
             line = notification_header(raw) if notification_cue else raw
-            if PAYLOAD.search(line):
+            lower = low if line is raw else line.lower()
+            if payload_match(line, lower):
                 continue
             time = parse_time(raw)
             if table_file is not None:
-                table_file.observe(number, raw, line, time)
+                table_file.observe(number, raw, low, line, lower, time)
             # Rate samples are measurements, not diagnosis candidates.
             if (
                 "[channelrate]" in low
@@ -382,16 +397,16 @@ def scan_causes(
                 and "rssi" not in low
             ):
                 continue
-            if NEGATIVE.search(line) or MUTED_OR_REPLAY.search(line):
+            if negative_match(line, lower) or muted_or_replay_match(line, lower):
                 continue
             active_number, active_line = number, line
             if time and "date/time:" in low:
                 crash_time = time
             device = _device(line)
             if time is not None:
-                links.observe(path, number, line, time, device)
+                links.observe(path, number, line, lower, time, device)
             if link is not None:
-                link.observe(number, line, time, device)
+                link.observe(number, line, lower, time, device)
             for rule in prioritized:
                 if _rule_trigger_match(rule, line) and not _any_term_matches(
                     rule["排除日志"], line
@@ -408,7 +423,7 @@ def scan_causes(
                     )
             if device and len(named) < 2:
                 named.add(device)
-            if CONTROLLER.search(line) and not CONTROLLER_CONFIG.search(line):
+            if controller_match(line, lower) and not CONTROLLER_CONFIG.search(line):
                 add(
                     "controller",
                     100,
@@ -418,7 +433,7 @@ def scan_causes(
                     time,
                     device,
                 )
-            if not is_glasses and PHONE_STACK.search(line):
+            if not is_glasses and stack_exit_match(line, lower):
                 add(
                     "phone_bt",
                     99,
@@ -429,25 +444,25 @@ def scan_causes(
                     device,
                 )
 
-            proc_match = PROCESS.search(line)
+            proc_match = process_match(line, lower)
             if proc_match:
                 label = next(group for group in proc_match.groups() if group)
                 process = label, number
                 if fatal and number - fatal[0] <= 5:
                     crashed(label, fatal[0], fatal[1] or time, raw=fatal[2])
                     fatal = None
-            if ANDROID_FATAL.search(line):
+            if android_fatal_match(line, lower):
                 fatal = number, time, line[:180]
-            if SYSTEM_FATAL.search(line):
+            if system_fatal_match(line, lower):
                 crashed("system_server", number, time)
-            if NATIVE_FATAL.search(line):
+            if native_fatal_match(line, lower):
                 direct = NATIVE_PROCESS.search(line)
                 if direct:
                     crashed(direct[1], number, time or crash_time)
                 elif process and number - process[1] <= 80:
                     crashed(process[0], number, time or crash_time)
 
-            if PAIR_ENCRYPTION_FAILURE.search(line):
+            if pair_failure_match(line, lower):
                 add(
                     "bond",
                     82,
@@ -457,7 +472,7 @@ def scan_causes(
                     time,
                     device,
                 )
-            if VERSION_EXCHANGE.search(line):
+            if version_exchange_match(line, lower):
                 add(
                     "protocol",
                     73,
@@ -467,7 +482,7 @@ def scan_causes(
                     time,
                     device,
                 )
-            if SSP_FAILURE.search(line):
+            if spp_failure_match(line, lower):
                 add(
                     "spp",
                     70,
@@ -596,7 +611,7 @@ def scan_causes(
                     lanes.popitem(last=False)
             lanes.move_to_end(device)
             lane = lanes[device]
-            if MANUAL.search(line):
+            if manual_match(line, lower):
                 lane["manual"] = time
                 lane["weak"] = None
                 weak = found.get("weak_signal")
@@ -620,10 +635,10 @@ def scan_causes(
                         if point and abs((time - point["time"]).total_seconds()) <= 10:
                             points.pop(key)
                 continue
-            rssi = RSSI_RE.search(line)
+            rssi = rssi_match(line, lower)
             if rssi and LINK_RSSI.search(line) and -108 <= int(rssi[1]) <= -20:
                 lane["samples"].append((time, int(rssi[1])))
-            if BLE_FAIL.search(line):
+            if ble_failure_match(line, lower):
                 recent = {
                     t: value
                     for t, value in lane["samples"]

@@ -19,6 +19,49 @@ def token_automaton(tokens):
     return automaton
 
 
+def regex_prefilter(*patterns):
+    """Check required literals for built-in ASCII and Chinese log patterns."""
+    groups = [required_regex_seeds(pattern.pattern) for pattern in patterns]
+    if not all(groups):
+        return lambda lower: True
+    tokens = tuple(dict.fromkeys(seed.lower() for group in groups for seed in group))
+    if len(tokens) == 1:
+        token = tokens[0]
+
+        def contains(lower):
+            return token in lower
+    elif len(tokens) <= 10:
+
+        def contains(lower):
+            return any(map(lower.__contains__, tokens))
+    else:
+
+        @lru_cache(maxsize=1)
+        def load_automaton():
+            return token_automaton(tokens)
+
+        def contains(lower):
+            automaton = load_automaton()
+            if automaton is None:
+                return any(token in lower for token in tokens)
+            return next(automaton.iter(lower), None) is not None
+
+    def possible(lower):
+        # re.I accepts these spellings too. Keep regex behavior on those lines.
+        return contains(lower) or "ı" in lower or "ſ" in lower or "i\u0307" in lower
+
+    return possible
+
+
+def regex_search(pattern):
+    possible = regex_prefilter(pattern)
+
+    def search(line, lower):
+        return pattern.search(line) if possible(lower) else None
+
+    return search
+
+
 def candidate_starts(text, tokens, regex_terms):
     starts = set()
     fallback = []

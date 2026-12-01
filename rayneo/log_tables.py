@@ -15,12 +15,14 @@ from .connection_timing import (
     TimingResults,
 )
 from .ingestion import scan_text_file
-from .link_diagnostics import NEGATIVE, PAYLOAD
+from .indexing import regex_search
+from .link_diagnostics import negative_match, payload_match
 from .log_scan import candidate_lines, trace_time_parser
 from .notification_events import notification_header
 
 
 TABLE_MARKERS = (*SAMPLE_MARKERS, *TIMING_MARKERS)
+timing_match = regex_search(TIMING_CONTEXT)
 
 
 class TableFile:
@@ -28,12 +30,12 @@ class TableFile:
         self.samples = SampleScan(path)
         self.attempts = ConnectionAttempts(path)
 
-    def observe(self, number, raw, event, time):
-        self.samples.observe(number, raw, time, raw.lower(), event)
+    def observe(self, number, raw, lower, event, event_lower, time):
+        self.samples.observe(number, raw, time, lower, event)
         if (
             time is not None
-            and TIMING_CONTEXT.search(event)
-            and not NEGATIVE.search(event)
+            and timing_match(event, event_lower)
+            and not negative_match(event, event_lower)
         ):
             self.attempts.observe(number, event, time)
 
@@ -64,13 +66,17 @@ def read_log_tables(paths, progress):
             def scan(stream):
                 file = TableFile(path)
                 for number, raw in candidate_lines(stream, TABLE_MARKERS):
+                    lower = raw.lower()
                     event = (
                         notification_header(raw)
-                        if is_notification_line(raw, raw.lower())
+                        if is_notification_line(raw, lower)
                         else raw
                     )
-                    if not PAYLOAD.search(event):
-                        file.observe(number, raw, event, parse_time(raw))
+                    event_lower = lower if event is raw else event.lower()
+                    if not payload_match(event, event_lower):
+                        file.observe(
+                            number, raw, lower, event, event_lower, parse_time(raw)
+                        )
                 return file
 
             found = scan_text_file(path, scan)

@@ -218,6 +218,7 @@ class SearchProcess(QThread):
             rows = DiskMatchRows(
                 directory,
                 result["count"],
+                result["longest"],
                 result["files"],
                 SearchSpec(**result["spec"]),
                 result["skipped"],
@@ -543,11 +544,14 @@ def serve(directory):
                 paths = request.pop("paths")
                 destination = root / "matches.sqlite"
                 spec = SearchSpec(**request)
-                count, files, skipped = write_filter_results(destination, paths, spec)
+                count, longest, files, skipped = write_filter_results(
+                    destination, paths, spec
+                )
                 send(
                     "result",
                     data={
                         "count": count,
+                        "longest": longest,
                         "files": files,
                         "spec": asdict(spec),
                         "skipped": skipped,

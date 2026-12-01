@@ -5,6 +5,7 @@ from bisect import bisect_left, bisect_right
 from datetime import timedelta
 from pathlib import Path
 
+from .indexing import regex_search
 from .records import _build_fast_records, observation_times_for
 from .rule_engine import observation_covers
 
@@ -24,6 +25,8 @@ NEGATIVE = re.compile(
     r"(?:timeout|time out|failed|failure|失败|超时)(?:\s*(?:count|timer|计数))?\s*[:=]\s*(?:0|false|none|null)\b|(?:cancel(?:led)?|clear(?:ed)?|stop(?:ped)?)\s+(?:the\s+)?(?:[\w ]{0,24})?(?:timeout timer|超时计时器)|(?:timeout timer|超时计时器)\s+(?:cancelled|cleared|stopped)",
     re.I,
 )
+payload_match = regex_search(PAYLOAD)
+negative_match = regex_search(NEGATIVE)
 BLE_FAIL = re.compile(
     r"BLE physical (?:connect timeout|disconnect)|CBErrorDomain\s+Code\s*=\s*6\b|GATT_CONN_(?:TIMEOUT|FAIL_ESTABLISH)|BLEStatus\s*:\s*(?:disconnect|connectFail)\b",
     re.I,

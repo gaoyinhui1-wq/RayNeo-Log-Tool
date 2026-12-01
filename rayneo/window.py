@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QTabBar,
     QHeaderView,
+    QScrollBar,
 )
 from PyQt6.QtCore import Qt, QDate, QTime, QDateTime, QEvent, QSettings, QTimer
 from PyQt6.QtGui import QFont, QColor, QAction
@@ -569,17 +570,35 @@ class AppWindow(QMainWindow):
             Qt.ScrollBarPolicy.ScrollBarAlwaysOn
         )
         self.tbl_matches.setWordWrap(False)
-        self.tbl_matches.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.tbl_matches.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.match_scroll = QScrollBar(Qt.Orientation.Horizontal)
+        self.match_scroll.setAccessibleName("横向滚动匹配日志")
+        self.match_scroll.setSingleStep(4)
+        self.match_scroll.valueChanged.connect(
+            lambda: self.tbl_matches.viewport().update()
+        )
         self.match_model = MatchResultModel(self)
         self.tbl_matches.setModel(self.match_model)
         self.tbl_matches.setItemDelegateForColumn(
-            2, MatchHighlightDelegate(self.tbl_matches)
+            2, MatchHighlightDelegate(self.tbl_matches, self.match_scroll)
         )
         self.tbl_matches.setColumnWidth(0, 210)
         self.tbl_matches.setColumnWidth(1, 75)
         self.tbl_matches.horizontalHeader().setStretchLastSection(True)
+        self.tbl_matches.horizontalHeader().sectionResized.connect(
+            self._resize_match_scroll
+        )
+        self.match_model.modelReset.connect(self._reset_match_scroll)
         self.tbl_matches.doubleClicked.connect(self.match_clicked)
-        self.results.addTab(self.tbl_matches, "筛选结果 (0)")
+        match_page = QWidget()
+        match_layout = QVBoxLayout(match_page)
+        match_layout.setContentsMargins(0, 0, 0, 0)
+        match_layout.setSpacing(0)
+        match_layout.addWidget(self.tbl_matches)
+        match_layout.addWidget(self.match_scroll)
+        self.results.addTab(match_page, "筛选结果 (0)")
         self.connection_timings = ConnectionTimingPanel(self.results)
         self.connection_timings.scan_requested.connect(self.start_log_tables)
         self.connection_timings.jump_requested.connect(self.goto)
@@ -1901,6 +1920,20 @@ class AppWindow(QMainWindow):
         self.results.setTabToolTip(2, "")
         self.btn_filter.setEnabled(True)
 
+    def _reset_match_scroll(self):
+        self.match_scroll.setValue(0)
+        self._resize_match_scroll()
+
+    def _resize_match_scroll(self, *_):
+        # Allow for wide CJK/emoji glyphs when placing the last part on screen.
+        metrics = self.tbl_matches.fontMetrics()
+        glyph_width = max(
+            1, 2 * metrics.averageCharWidth(), metrics.horizontalAdvance("中😀") // 2
+        )
+        page = max(1, (self.tbl_matches.columnWidth(2) - 8) // glyph_width)
+        self.match_scroll.setPageStep(page)
+        self.match_scroll.setMaximum(max(0, self.match_model.longest_line - page))
+
     def search_finished(self, rows):
         self.btn_cancel.setEnabled(False)
         self.btn_filter.setEnabled(True)
@@ -1926,7 +1959,7 @@ class AppWindow(QMainWindow):
                 self._results_dialog.raise_()
         skipped = rows.skipped if isinstance(rows, DiskMatchRows) else 0
         self.statusBar().showMessage(
-            f"匹配 {len(rows):,} 行；双击跳到原始行"
+            f"匹配 {len(rows):,} 行；横向拖动查看长行，双击跳到原始行"
             + (f"；{skipped:,} 个文件无法读取" if skipped else "")
         )
 
