@@ -6,6 +6,7 @@ import random
 from collections import deque
 from datetime import timedelta
 from pathlib import Path
+from .browser_auto import ComposerRejected, utf16_length
 from .indexing import token_automaton
 from .ingestion import text_decoders
 from .log_scan import trace_time_parser
@@ -60,6 +61,9 @@ class LogCorpus:
         self.scoped = scope["mode"] not in ("", "全部日志", "通知异常")
         self.max_text = MAX_TEXT
         self.max_samples = 18000
+        self.hit_counts = {}
+        self.candidate_count = 0
+        self.retrieved_all = False
 
     def check(self):
         if self.cancelled():
@@ -207,10 +211,9 @@ class LogCorpus:
                     lines.append(row)
                     size += len(row) + 1
             if len(lines) == len(self.complete_rows):
-                return (
-                    "\n".join(lines),
-                    f"已提供所选范围全部 {len(lines)} 行文本（含无时间戳上下文）；不代表所有业务事件均可识别。",
-                )
+                self.retrieved_all = True
+                self.candidate_count = len(lines)
+                return "\n".join(lines), self.retrieval_summary(len(lines))
         terms = list(
             dict.fromkeys(
                 t.strip().lower()
@@ -304,12 +307,20 @@ class LogCorpus:
             if row:
                 lines.append(row)
                 size += len(row) + 1
-        summary = (
+        self.hit_counts = counts
+        self.candidate_count = total
+        return "\n".join(lines), self.retrieval_summary(len(lines))
+
+    def retrieval_summary(self, submitted):
+        if self.retrieved_all and submitted == self.candidate_count:
+            return f"已提供所选范围全部 {submitted} 行文本（含无时间戳上下文）；不代表所有业务事件均可识别。"
+        if self.retrieved_all:
+            return f"已读取所选范围全部 {self.candidate_count} 行文本；提交 {submitted} 行供模型分析。"
+        return (
             "检索命中次数（每词独立统计，不代表业务事件数）："
-            + json.dumps(counts, ensure_ascii=False)
-            + f"；提供 {len(lines)}/{total} 条候选上下文（有限样本，非全量）。"
+            + json.dumps(self.hit_counts, ensure_ascii=False)
+            + f"；提供 {submitted}/{self.candidate_count} 条候选上下文（有限样本，非全量）。"
         )
-        return "\n".join(lines), summary
 
     def render(self, obj):
         def text(value):
@@ -435,6 +446,41 @@ class LogCorpus:
         return "\n".join(parts), incidents
 
 
+def _fit_rows(rows, budget):
+    # Keep the earlier and later context rather than chopping off the suffix.
+    left, right = 0, len(rows) - 1
+    chosen = []
+    while left <= right and budget > 0:
+        for index in (left, right) if left < right else (left,):
+            size = 1 + utf16_length(rows[index])
+            if size <= budget:
+                chosen.append(index)
+                budget -= size
+        left += 1
+        right -= 1
+    return [rows[index] for index in sorted(chosen)]
+
+
+def _infer_json(client, model, instructions, material, cancelled, progress):
+    budget = None
+    for _ in range(5):
+        if cancelled():
+            raise InterruptedError()
+        text, sent = material(budget)
+        try:
+            return parse_obj(client.infer(model, instructions, text, cancelled)), sent
+        except ComposerRejected as exc:
+            # Only a pre-submit failure with the draft already clean reaches here.
+            previous = utf16_length(text)
+            budget = (
+                exc.available
+                if exc.available is not None and exc.available < previous
+                else previous * 3 // 5
+            )
+            progress(23, "正在按网页输入上限整理日志片段…")
+    raise RuntimeError("网页输入框多次未能保留完整片段，已停止提交本轮材料。")
+
+
 def analyze(
     client,
     model,
@@ -452,36 +498,81 @@ def analyze(
     if not corpus.stats:
         raise RuntimeError("没有可读取的文本日志：" + "；".join(corpus.errors[:5]))
     manifest_limit = 6000 if getattr(client, "web_ui", False) else 30000
-    context = f"用户问题：{question[:6000]}\n范围：{scope}\n文件清单（可能较长）：\n{manifest[:manifest_limit]}\n首尾原始样本（脱敏）：\n{sample}"
-    progress(22, "AI 正在决定需要检索的日志关键词…")
-    plan = parse_obj(
-        client.infer(
-            model,
-            INSTRUCTIONS
-            + ' 本轮只制定检索计划：返回 {"terms":["实际可能存在的字面关键词"]}。最多24个，优先具体函数名、事件名、状态、指令和时间相关标志；覆盖正常链路及失败环节。',
-            context,
-            cancelled,
+    header = f"用户问题：{question[:6000]}\n范围：{scope}"
+    manifest = manifest[:manifest_limit]
+    manifest_rows = manifest.split("\n") if manifest else []
+    sample_rows = sample.split("\n") if sample else []
+    context = f"{header}\n文件清单（可能较长）：\n{manifest}\n首尾原始样本（脱敏）：\n{sample}"
+
+    def planning_material(budget):
+        if budget is None:
+            return context, None
+        room = budget - utf16_length(
+            header + "\n文件清单：\n\n首尾原始样本（脱敏）：\n"
         )
+        if room < 0:
+            raise RuntimeError("网页输入上限无法容纳本轮问题和时间范围，未提交分析。")
+        files = "\n".join(_fit_rows(manifest_rows, room // 3 if sample_rows else room))
+        rows = "\n".join(_fit_rows(sample_rows, room - utf16_length(files)))
+        return f"{header}\n文件清单：\n{files}\n首尾原始样本（脱敏）：\n{rows}", None
+
+    progress(22, "AI 正在决定需要检索的日志关键词…")
+    plan, _ = _infer_json(
+        client,
+        model,
+        INSTRUCTIONS
+        + ' 本轮只制定检索计划：返回 {"terms":["实际可能存在的字面关键词"]}。最多24个，优先具体函数名、事件名、状态、指令和时间相关标志；覆盖正常链路及失败环节。',
+        planning_material,
+        cancelled,
+        progress,
     )
     corpus.check()
     terms = plan.get("terms", [])
     if not isinstance(terms, list):
         raise ValueError("AI 检索计划格式错误")
     hits, summary = corpus.retrieve(terms)
-    progress(70, "AI 正在分析链路、耗时和异常…")
-    obj = parse_obj(
-        client.infer(
-            model,
-            INSTRUCTIONS
-            + """ 本轮输出字段：analysis（直接说明问题原因或卡点），anomalies（数组，每项 title、analysis、evidence；只列实际相关异常，按时间排序），relationship（多异常因果关系，单异常可空），conclusion（根因或证据缺口），developer_feedback（可直接复制给开发的一段话），metrics（仅专项需要时填写逐条结果，可用纯文本表格），limitations（具体缺失）。evidence 可在各异常内或顶层使用，每项 {"id":"F1:L123","reason":"该行的意义"}。原始日志由本地还原，你只给提供过的 ID，连续片段逐行引用，不生成原文。每个异常应至少引用一条证据，不足时明确未确认。""",
-            context + "\n" + summary + "\n检索日志（脱敏）：\n" + hits,
-            cancelled,
+    hit_rows = hits.split("\n") if hits else []
+
+    def evidence_material(budget):
+        if budget is None:
+            return context + "\n" + summary + "\n检索日志（脱敏）：\n" + hits, (
+                summary,
+                hit_rows,
+            )
+        # Keep the scope fixed. The chat already received the planning context.
+        # Reserve room for the summary, whose count is replaced after selection.
+        reserve = corpus.retrieval_summary(corpus.candidate_count) if hits else summary
+        room = budget - utf16_length(f"{header}\n{reserve}\n检索日志（脱敏）：\n") - 20
+        rows = _fit_rows(hit_rows, room)
+        if room < 0 or (hit_rows and not rows):
+            raise RuntimeError("网页输入上限无法容纳本轮问题和日志片段，未提交这一轮。")
+        detail = corpus.retrieval_summary(len(rows)) if hits else summary
+        return f"{header}\n{detail}\n检索日志（脱敏）：\n" + "\n".join(rows), (
+            detail,
+            rows,
         )
+
+    progress(70, "AI 正在分析链路、耗时和异常…")
+    obj, (submitted_summary, submitted_rows) = _infer_json(
+        client,
+        model,
+        INSTRUCTIONS
+        + """ 本轮输出字段：analysis（直接说明问题原因或卡点），anomalies（数组，每项 title、analysis、evidence；只列实际相关异常，按时间排序），relationship（多异常因果关系，单异常可空），conclusion（根因或证据缺口），developer_feedback（可直接复制给开发的一段话），metrics（仅专项需要时填写逐条结果，可用纯文本表格），limitations（具体缺失）。evidence 可在各异常内或顶层使用，每项 {"id":"F1:L123","reason":"该行的意义"}。原始日志由本地还原，你只给提供过的 ID，连续片段逐行引用，不生成原文。每个异常应至少引用一条证据，不足时明确未确认。""",
+        evidence_material,
+        cancelled,
+        lambda _, message: progress(71, message),
     )
     corpus.check()
+    corpus.evidence = {
+        key: corpus.evidence[key]
+        for row in submitted_rows
+        if (key := row.split(" ", 1)[0]) in corpus.evidence
+    }
+    if len(submitted_rows) < len(hit_rows):
+        submitted_summary += f" 网页输入框限长，本轮提交了本地已选片段中的 {len(submitted_rows)}/{len(hit_rows)} 行。"
     report, incidents = corpus.render(obj)
     return {
-        "report_text": report + "\n" + summary,
+        "report_text": report + "\n" + submitted_summary,
         "incidents": incidents,
         "analyzed_file_count": len(corpus.stats),
         "file_paths": list(paths),

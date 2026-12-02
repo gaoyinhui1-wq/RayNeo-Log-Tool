@@ -167,14 +167,16 @@ def run_checks():
                     window._start_gpt_job("browser_self_test", **request)
                     wait_for(lambda: not window._busy())
                     checks.append(
-                        "packaged Chromium two-round analysis and result return"
+                        "two-round Chromium analysis recovers from a real textarea limit"
                     )
                 else:
                     from .gpt_job import _analyze
 
                     window.analysis_done(_analyze(MockGPT(), request, lambda *_: None))
                     checks.append("AI report (mock)")
-                assert window.has_analyzed and window.incidents
+                assert window.has_analyzed and window.incidents, (
+                    window.statusBar().currentMessage()
+                )
                 assert window.incidents[0]["line"] == 2
                 assert "ANCS 订阅失败" in window.txt_analysis.toPlainText()
                 assert "ANCS subscribe failed" in window.txt_analysis.toPlainText()

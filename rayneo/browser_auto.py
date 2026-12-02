@@ -61,6 +61,47 @@ ASSISTANT_MESSAGES = (
     '[data-message-author-role="assistant"], [data-role="assistant"], '
     '[data-testid="assistant-message"], model-response'
 )
+COMPOSER_VALUE = """e => ({
+    text: typeof e.value === 'string' ? e.value : e.innerText,
+    dom: typeof e.value === 'string' ? null : e.textContent,
+    limit: e.maxLength >= 0 ? e.maxLength : null
+})"""
+
+
+class ComposerRejected(RuntimeError):
+    """The draft did not fit, and no submission was attempted."""
+
+    def __init__(self, available=None):
+        super().__init__("网页输入框未能完整保留分析材料，提交已停止。")
+        self.available = available
+
+
+def utf16_length(text):
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
+def _newlines(text):
+    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ")
+
+
+def _visible_lines(text):
+    return [line for line in _newlines(text).split("\n") if line.strip()]
+
+
+def _draft_matches(draft, prompt):
+    expected = _newlines(prompt)
+    observed = _newlines(draft["text"])
+    if draft["dom"] is None:
+        return observed.rstrip("\n") == expected.rstrip("\n")
+    lines = _visible_lines(observed)
+    wanted = _visible_lines(expected)
+    if lines == wanted:
+        return True
+    # Chromium may fold displayed tabs and spaces while retaining the original
+    # text nodes. Check both the visible line boundaries and the actual nodes.
+    return [re.sub(r"[ \t]+", " ", line).strip() for line in lines] == [
+        re.sub(r"[ \t]+", " ", line).strip() for line in wanted
+    ] and _newlines(draft["dom"]).replace("\n", "") == expected.replace("\n", "")
 
 
 def allowed_url(provider, url):
@@ -310,7 +351,7 @@ class BrowserAutoClient:
 
     def composer(self, cancelled):
         until = time.monotonic() + self.composer_timeout
-        self.progress(22 if self.round == 1 else 70, f"等待 {self.provider} 就绪…")
+        self.progress(22 if self.round == 0 else 70, f"等待 {self.provider} 就绪…")
         while time.monotonic() < until:
             self.check(cancelled)
             if urlsplit(self.page.url).hostname in {
@@ -343,10 +384,30 @@ class BrowserAutoClient:
                     return True
         return False
 
+    def _reject_draft(self, composer, draft, prompt, url, overhead):
+        # Only clear the same, still unsubmitted draft on the original page.
+        if self.page.url != url or not allowed_url(self.provider, url):
+            raise RuntimeError("网页已跳转，已停止提交。")
+        if composer.evaluate(COMPOSER_VALUE) != draft:
+            raise RuntimeError("网页输入框内容发生变化，已停止提交。")
+        composer.fill("")
+        if composer.evaluate(COMPOSER_VALUE)["text"].strip():
+            raise RuntimeError("网页未能清空未发送的草稿。请清空输入框后重新分析。")
+        actual = "\n".join(_visible_lines(draft["text"]))
+        expected = "\n".join(_visible_lines(prompt))
+        limit = draft["limit"]
+        if (
+            limit is None
+            and actual
+            and len(actual) < len(expected)
+            and expected.startswith(actual)
+        ):
+            limit = utf16_length(draft["text"])
+        raise ComposerRejected(None if limit is None else max(0, limit - overhead))
+
     def infer(self, model, instructions, text, cancelled=lambda: False):
         if cancelled():
             raise InterruptedError()
-        self.round += 1
         self.open()
         self.check(cancelled)
         marker = uuid.uuid4().hex
@@ -364,36 +425,45 @@ class BrowserAutoClient:
         )
         composer = self.composer(cancelled)
         self.check(cancelled)
-        if not allowed_url(self.provider, self.page.url):
+        url = self.page.url
+        if not allowed_url(self.provider, url):
             raise RuntimeError("网页已跳转，不发送日志。")
-        # Use normal UI actions; verify the entire prompt before sending.
+        overhead = utf16_length(prompt) - utf16_length(text)
+        # Retry stays on the unsent side of this boundary.
         try:
-            existing = composer.evaluate(
-                "(e) => e.value !== undefined ? e.value : e.innerText"
-            )
-            if existing and existing.strip():
+            existing = composer.evaluate(COMPOSER_VALUE)
+            if existing["text"].strip():
                 raise RuntimeError("输入框中已有草稿，请在浏览器清空草稿后重新分析。")
+            limit = existing["limit"]
+            if limit is not None and utf16_length(prompt) > limit:
+                raise ComposerRejected(max(0, limit - overhead))
             previous_assistant_count = self.page.locator(ASSISTANT_MESSAGES).count()
             composer.fill(prompt)
-            actual = composer.evaluate(
-                "(e) => e.value !== undefined ? e.value : e.innerText"
-            )
+            # Allow editors to apply their input handler before checking what
+            # would actually be submitted.
+            for _ in range(2):
+                self.check(cancelled)
+                time.sleep(0.06)
+            send = self.one_visible(self.page, SEND)
+            draft = composer.evaluate(COMPOSER_VALUE)
+            if not _draft_matches(draft, prompt):
+                self._reject_draft(composer, draft, prompt, url, overhead)
+        except InterruptedError:
+            raise
         except RuntimeError:
             raise
         except Exception:
             raise RuntimeError(
-                f"无法填写 {self.provider} 的输入框。可以缩小日志范围后重试。"
+                f"无法确认 {self.provider} 输入框中的分析材料，已停止提交。"
             ) from None
-
-        def normalized(s):
-            return s.replace("\r\n", "\n").replace("\u00a0", " ").rstrip("\n")
-
-        if not isinstance(actual, str) or normalized(actual) != normalized(prompt):
-            raise RuntimeError("网页截断或改写了分析材料，未发送；请缩小分析范围。")
         self.check(cancelled)
-        if not allowed_url(self.provider, self.page.url) or self.challenge():
+        if (
+            self.page.url != url
+            or not allowed_url(self.provider, url)
+            or self.challenge()
+        ):
             raise RuntimeError("网页跳转或要求验证，未发送。")
-        send = self.one_visible(self.page, SEND)
+        self.round += 1
         try:
             if send is not None:
                 send.click()
@@ -411,10 +481,8 @@ class BrowserAutoClient:
             if not allowed_url(self.provider, self.page.url):
                 raise RuntimeError("网页已跳转，停止分析。")
             try:
-                current = composer.evaluate(
-                    "(e) => e.value !== undefined ? e.value : e.innerText", timeout=1000
-                )
-                if not current.strip():
+                current = composer.evaluate(COMPOSER_VALUE, timeout=1000)
+                if not current["text"].strip():
                     break
             except Exception:
                 # A replaced composer can follow a successful submission, but

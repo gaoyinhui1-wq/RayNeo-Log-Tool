@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from rayneo.ingestion import scan_text_file, read_text_file, stable_text_encoding
 from rayneo.gpt_analysis import LogCorpus, analyze
-from rayneo.browser_auto import BrowserAutoClient
+from rayneo.browser_auto import BrowserAutoClient, ComposerRejected
 
 SCOPE = dict(mode="全部日志", points=[], minutes=10, start=None, end=None)
 
@@ -173,6 +173,98 @@ class BrowserFailureTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "发送未确认"):
                 c.infer("web", "指令", "内容")
         self.assertEqual(p.evaluate("window.sent"), 1)
+
+    def test_contenteditable_display_changes_keep_full_message(self):
+        c, p = self.setup_client(
+            '<div id="prompt-textarea" contenteditable="true"></div>'
+            '<button aria-label="发送">发送</button><main></main>'
+            """<script>
+const editor = document.querySelector('#prompt-textarea');
+document.querySelector('button').onclick = () => {
+  window.sent = (window.sent || 0) + 1;
+  const reply = document.createElement('article');
+  reply.dataset.messageAuthorRole = 'assistant';
+  reply.textContent = '{"terms":["ANCS"]}';
+  document.querySelector('main').append(reply);
+  editor.replaceChildren();
+};
+</script>"""
+        )
+        with patch("rayneo.browser_auto.allowed_url", return_value=True):
+            reply = c.infer("web", "检索", "F1:L1 ANCS\t   失败\n\nF1:L2 眼镜🙂")
+        self.assertEqual(json.loads(reply), {"terms": ["ANCS"]})
+        self.assertEqual(p.evaluate("window.sent"), 1)
+
+    def test_editor_rewrite_is_cleared_before_any_send(self):
+        c, p = self.setup_client(
+            '<textarea></textarea><button aria-label="发送" onclick="window.sent=1">发送</button>'
+            """<script>
+const editor = document.querySelector('textarea');
+editor.addEventListener('input', () => {
+    setTimeout(() => { editor.value = editor.value.replace('ANCS', 'ANXD'); }, 35);
+});
+</script>"""
+        )
+        with patch("rayneo.browser_auto.allowed_url", return_value=True):
+            with self.assertRaises(ComposerRejected):
+                c.infer("web", "指令", "F1:L1 ANCS")
+        self.assertEqual(c.round, 0)
+        self.assertIsNone(p.evaluate("window.sent"))
+        self.assertEqual(p.locator("textarea").input_value(), "")
+
+    def test_compact_retries_keep_scope_and_validate_only_submitted_evidence(self):
+        for cap in ("native", "script"):
+            with self.subTest(cap=cap), tempfile.TemporaryDirectory() as td:
+                file = Path(td) / "蓝牙.log"
+                rows = [
+                    f"2026-12-02 10:00:{i % 60:02} ANCS 测试🙂 " + "字段内容" * 60
+                    for i in range(80)
+                ]
+                file.write_text("\n".join(rows) + "\n", encoding="utf-8")
+                attribute = 'maxlength="1650"' if cap == "native" else ""
+                c, p = self.setup_client(
+                    f"<textarea {attribute}></textarea>"
+                    '<button aria-label="发送">发送</button><main></main>'
+                    """<script>
+const editor = document.querySelector('textarea');
+window.prompts = [];
+if (!editor.hasAttribute('maxlength')) {
+    editor.addEventListener('input', () => {
+        editor.value = editor.value.slice(0, 1650);
+    });
+}
+document.querySelector('button').onclick = () => {
+    const prompt = editor.value;
+    window.prompts.push(prompt);
+    editor.value = '';
+    const reply = document.createElement('article');
+    reply.dataset.messageAuthorRole = 'assistant';
+    reply.textContent = JSON.stringify(window.prompts.length === 1
+        ? { terms: ['ANCS'] }
+        : { analysis: '异常', conclusion: '分析完成', evidence: [
+            {id:'F1:L1', reason:'首条'}, {id:'F1:L80', reason:'末条'},
+            {id:'F1:L42', reason:'未收到'}
+        ]});
+    document.querySelector('main').append(reply);
+};
+</script>"""
+                )
+                with patch("rayneo.browser_auto.allowed_url", return_value=True):
+                    result = analyze(
+                        c, "web", [str(file)], "ANCS 上镜为什么失败？", SCOPE
+                    )
+                prompts = p.evaluate("window.prompts")
+                self.assertEqual(len(prompts), 2)
+                self.assertEqual(c.round, 2)
+                for prompt in prompts:
+                    self.assertIn("用户问题：ANCS 上镜为什么失败？", prompt)
+                    self.assertIn(str(SCOPE), prompt)
+                    self.assertIn("RAYNEO_END_", prompt)
+                self.assertIn("F1:L80", prompts[1])
+                self.assertNotIn("F1:L42 ", prompts[1])
+                self.assertEqual({row["line"] for row in result["incidents"]}, {0, 79})
+                self.assertIn("网页输入框限长", result["report_text"])
+                self.assertIn("已剔除 1 个无效引用", result["report_text"])
 
     def test_existing_draft_not_overwritten(self):
         c, p = self.setup_client(

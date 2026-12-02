@@ -30,6 +30,7 @@ send.onclick = () => {
   stop.textContent = '停止';
   document.body.append(stop);
   const plan = prompt.includes('本轮只制定检索计划');
+  if (plan) input.maxLength = 1500;
   const value = plan ? {terms: ['ANCS', 'reconnect', 'RSSI']} : {
     analysis: 'ANCS 订阅失败',
     conclusion: '检查订阅失败原因',
@@ -129,6 +130,7 @@ def run_browser_check(request, progress):
                 client.page.evaluate("window.stall = true")
             result = _analyze(client, request, progress)
             assert client.page.locator("main > article").count() == 2
+            assert "网页输入框限长" in result["report_text"]
             return result
         finally:
             client.close()
