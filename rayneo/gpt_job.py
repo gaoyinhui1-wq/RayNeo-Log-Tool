@@ -9,7 +9,9 @@ class AIProcess(AnalysisProcess):
     def __init__(self, operation, **request):
         self.operation = operation
         super().__init__(
-            JobSession(process_tree=True),
+            # A regular browser can hand its login window to another process.
+            # Completing the launcher task must not terminate that window.
+            JobSession(process_tree=operation != "browser_login"),
             {
                 "operation": "ai",
                 "task": operation,
@@ -49,7 +51,7 @@ def execute_ai(request, progress):
         try:
             if task == "browser_login":
                 client.login(lambda: False)
-                return {"web_login_closed": True}
+                return {"web_login_launched": True}
             return _analyze(client, request, progress)
         finally:
             client.close()

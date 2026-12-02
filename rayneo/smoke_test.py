@@ -144,7 +144,7 @@ def run_checks():
                     ):
                         window.btn_rules.click()
                     wait_for(lambda: not window._busy())
-                    assert "登录窗口已关闭" in window.lbl_status.text()
+                    assert "关闭浏览器窗口后，可开始分析" in window.lbl_status.text()
                     checks.append(
                         "account button uses a normal browser and reuses the saved session"
                     )

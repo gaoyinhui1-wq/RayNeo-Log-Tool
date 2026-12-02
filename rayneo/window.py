@@ -1597,10 +1597,8 @@ class AppWindow(QMainWindow):
         if data.get("cancelled"):
             self.lbl_status.setText("已取消账号任务")
             return
-        if data.get("web_login_closed"):
-            self.lbl_status.setText(
-                f"{self.combo_provider.currentText()} 登录窗口已关闭"
-            )
+        if data.get("web_login_launched"):
+            self.lbl_status.setText("登录完成并关闭浏览器窗口后，可开始分析。")
             return
         if data.get("error"):
             if getattr(self.worker, "operation", None) == "browser_login":

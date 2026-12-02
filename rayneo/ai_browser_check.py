@@ -3,13 +3,12 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import patch
 
 from .browser_auto import BrowserAutoClient, WEB_URLS
-from .browser_runtime import installed_browser
+from .browser_runtime import installed_browser, start_login_browser
 
 
 CHAT_FIXTURE = r"""<!doctype html><meta charset="utf-8">
@@ -63,11 +62,8 @@ def check_login(client, folder):
     channel = next(
         (name for name in ("msedge", "chrome") if installed_browser(name)), "chromium"
     )
-    spawn = subprocess.Popen
 
-    def offline_browser(command, **kwargs):
-        if not any(str(arg).startswith("--user-data-dir=") for arg in command):
-            return spawn(command, **kwargs)
+    def offline_browser(command):
         assert not any(
             flag in arg
             for flag in ("--no-sandbox", "--enable-automation", "--remote-debugging")
@@ -76,7 +72,7 @@ def check_login(client, folder):
         switches = ["--headless", "--dump-dom"]
         if os.name != "nt":
             switches.append("--no-sandbox")  # Offline Linux CI container only.
-        return spawn([command[0], *switches, *command[1:]], **kwargs)
+        return start_login_browser([command[0], *switches, *command[1:]])
 
     with ThreadingHTTPServer(("127.0.0.1", 0), SignInSite) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -84,7 +80,7 @@ def check_login(client, folder):
         try:
             page = f"http://127.0.0.1:{server.server_port}/"
             with patch.dict(WEB_URLS, {client.provider: page}):
-                with patch("rayneo.browser_auto.subprocess.Popen", offline_browser):
+                with patch("rayneo.browser_auto.start_login_browser", offline_browser):
                     client.login(lambda: False)
                 assert (folder / "browser.txt").read_text() == channel
                 # A fresh Playwright process must be able to reuse the cookie
@@ -124,7 +120,7 @@ def run_browser_check(request, progress):
         try:
             if request["task"] == "browser_login":
                 check_login(client, Path(folder))
-                return {"web_login_closed": True}
+                return {"web_login_launched": True}
 
             client.open()
             client.context.route("**/*", lambda route: route.abort())

@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 from . import __version__
@@ -11,6 +12,36 @@ _WINDOWS_BROWSER_PATHS = {
     "msedge": "Microsoft/Edge/Application/msedge.exe",
     "chrome": "Google/Chrome/Application/chrome.exe",
 }
+
+
+def start_login_browser(command):
+    """Launch a browser outside the frozen application's DLL search path."""
+    options = {
+        "cwd": Path(command[0]).parent,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name != "nt":
+        return subprocess.Popen(command, start_new_session=True, **options)
+    if not getattr(sys, "frozen", False):
+        return subprocess.Popen(command, **options)
+
+    # PyInstaller adds its private directory to the Windows DLL search order.
+    # A native Edge or Chrome process must load its own runtime DLLs.
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    set_dll_directory = kernel.SetDllDirectoryW
+    set_dll_directory.argtypes = [wintypes.LPCWSTR]
+    set_dll_directory.restype = wintypes.BOOL
+    if not set_dll_directory(None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return subprocess.Popen(command, **options)
+    finally:
+        set_dll_directory(sys._MEIPASS)
 
 
 def installed_browser(channel):

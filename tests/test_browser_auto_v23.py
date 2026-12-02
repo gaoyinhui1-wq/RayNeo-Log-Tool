@@ -1,7 +1,9 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
+import time
 import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -14,6 +16,7 @@ from rayneo.browser_auto import (
     profile_path,
 )
 from rayneo.browser_runtime import load_browser_automation
+from rayneo.gpt_job import AIProcess
 
 
 class BrowserAutoTests(unittest.TestCase):
@@ -76,6 +79,86 @@ class BrowserAutoTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(RuntimeError, "登录GPT"):
             client.composer(lambda: False)
+
+    def test_native_browser_crash_keeps_windows_exit_code(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            code = -1073741819
+            crashed = SimpleNamespace(poll=lambda: code, returncode=code)
+            with (
+                patch("rayneo.browser_auto.profile_path", return_value=root),
+                patch(
+                    "rayneo.browser_auto.installed_browser",
+                    return_value=root / "msedge.exe",
+                ),
+                patch("rayneo.browser_auto.start_login_browser", return_value=crashed),
+            ):
+                with self.assertRaisesRegex(RuntimeError, r"Edge.*0xC0000005"):
+                    BrowserAutoClient("GPT").login(lambda: False)
+            self.assertFalse((root / "browser.txt").exists())
+
+    def test_login_browser_survives_worker_cleanup_after_launcher_handoff(self):
+        # Use real subprocesses and the normal JobSession teardown. The browser
+        # stand-in reports back only after the worker has been disposed.
+        browser = """
+from pathlib import Path
+import sys
+import time
+root = Path(sys.argv[1])
+for _ in range(200):
+    if (root / 'worker-cleaned').is_file():
+        (root / 'browser-alive').touch()
+        break
+    time.sleep(0.025)
+"""
+        worker = """
+from pathlib import Path
+import subprocess
+import sys
+import time
+directory, root, browser = sys.argv[1:]
+request = Path(directory, 'request.jsonl')
+for _ in range(200):
+    if request.stat().st_size:
+        break
+    time.sleep(0.025)
+else:
+    raise RuntimeError('Test worker never received a request')
+subprocess.Popen([sys.executable, '-c', browser, root])
+Path(directory, 'response.jsonl').write_text(
+    '{"kind":"result","data":{"web_login_launched":true}}\\n', encoding='utf-8'
+)
+time.sleep(5)
+"""
+        spawn = subprocess.Popen
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            session = AIProcess("browser_login", provider="GPT").session
+
+            def launch_fixture(command, **options):
+                directory = command[command.index("--job-service") + 1]
+                return spawn(
+                    [sys.executable, "-c", worker, directory, str(root), browser],
+                    **options,
+                )
+
+            with patch("rayneo.job_process.subprocess.Popen", launch_fixture):
+                try:
+                    self.assertEqual(
+                        session.execute({"task": "browser_login"}),
+                        {"web_login_launched": True},
+                    )
+                    process = session.process
+                finally:
+                    session.stop()
+            process.wait(timeout=5)
+            (root / "worker-cleaned").touch()
+            deadline = time.monotonic() + 4
+            while (
+                not (root / "browser-alive").is_file() and time.monotonic() < deadline
+            ):
+                time.sleep(0.025)
+            self.assertTrue((root / "browser-alive").is_file())
 
     @unittest.skipUnless(
         os.environ.get("RAYNEO_TEST_BROWSER") == "1",

@@ -1,4 +1,4 @@
-# RayNeo Log Tool 2.4.4
+# RayNeo Log Tool 2.4.5
 
 ## Windows 便携版
 

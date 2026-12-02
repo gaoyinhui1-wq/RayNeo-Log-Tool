@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -12,6 +11,7 @@ from .browser_runtime import (
     bundled_browser_directory,
     installed_browser,
     load_browser_automation,
+    start_login_browser,
 )
 from .web_account import WEB_URLS
 
@@ -259,26 +259,33 @@ class BrowserAutoClient:
                     "请完整解压便携版，或用已安装的 Edge 或 Chrome 登录。"
                 )
         profile = folder / channel
-        process = subprocess.Popen(
-            [
-                str(executable),
-                f"--user-data-dir={profile}",
-                "--disable-background-mode",
-                "--no-first-run",
-                "--new-window",
-                WEB_URLS[self.provider],
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        browser_name = {"msedge": "Edge", "chrome": "Chrome", "chromium": "随包浏览器"}[
+            channel
+        ]
+        try:
+            process = start_login_browser(
+                [
+                    str(executable),
+                    f"--user-data-dir={profile}",
+                    "--disable-background-mode",
+                    "--no-first-run",
+                    "--new-window",
+                    WEB_URLS[self.provider],
+                ]
+            )
+        except OSError as exc:
+            code = getattr(exc, "winerror", None) or exc.errno or "未知"
+            raise RuntimeError(
+                f"{browser_name} 无法启动（系统错误 {code}）。"
+            ) from None
         self.progress(5, f"登录 {self.provider} 后关闭这次打开的浏览器窗口。")
         while process.poll() is None:
             if cancelled():
                 raise InterruptedError()
             time.sleep(0.2)
         if process.returncode != 0:
-            raise RuntimeError(f"{self.provider} 登录窗口异常退出，请关掉窗口后重试。")
+            code = process.returncode & 0xFFFFFFFF
+            raise RuntimeError(f"{browser_name} 登录窗口退出（代码 0x{code:08X}）。")
         remember_browser(folder, channel)
 
     @staticmethod
