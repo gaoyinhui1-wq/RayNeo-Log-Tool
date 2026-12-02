@@ -2011,6 +2011,15 @@ class AppWindow(QMainWindow):
             self.select_file_by_path(self._tab_paths[index])
 
     def goto(self, path, lineno, column=0, length=0):
+        if not path:
+            return
+        if path not in self.file_list_data:
+            # Windows may report the same source with a short temporary path.
+            # Navigate using the canonical path already indexed by the viewer.
+            try:
+                path = str(Path(path).resolve(strict=True))
+            except (OSError, RuntimeError):
+                return
         if path not in self.file_list_data:
             return
         line = max(0, int(lineno))
