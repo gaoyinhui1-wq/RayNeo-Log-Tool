@@ -73,7 +73,8 @@ def run_checks():
                 "2026-01-01 10:01:01.250 BLE physical connect success deviceId=test\n"
                 "2026-01-01 10:01:02.500 BLE RSSI=-51 deviceId=test\n"
                 "2026-01-01 10:01:03 [ChannelRate] device=test ch=BLE dir=RX current=0.01 KB/s avg=0.02 KB/s\n"
-                '2026-01-01 10:01:04 ANCS GlassesNotification displayed notificationId=12 message="通知已显示"\n',
+                '2026-01-01 10:01:04 ANCS GlassesNotification displayed notificationId=12 message="通知已显示"\n'
+                "2026-01-01 10:01:05 [Inference] modelName=QWEN3_7_MAX deviceModel=QWEN3_7_MAX\n",
                 encoding="utf-8",
             )
             # Error dialogs must not block an unattended CI runner.
@@ -145,7 +146,7 @@ def run_checks():
                     wait_for(lambda: not window._busy())
                     assert "登录窗口已关闭" in window.lbl_status.text()
                     checks.append(
-                        "account button launches the browser and closes normally"
+                        "account button uses a normal browser and reuses the saved session"
                     )
                     # Cancel while the live Chromium process is waiting on a reply,
                     # then run both rounds on the same UI without reinstalling anything.

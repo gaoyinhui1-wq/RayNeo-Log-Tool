@@ -39,6 +39,28 @@ class DeviceVersionTests(unittest.TestCase):
         self.assertEqual(info["手机系统版本"], "27.0.1")
         self.assertEqual(info["App版本"], "1.0.35+526")
 
+    def test_ai_model_names_do_not_override_phone_model(self):
+        info = self.import_versions(
+            "native_android_2026_11_27.log",
+            '2026-11-27 17:06:11 [AndroidDeviceInfo] {"model":"V2509A"}\n'
+            + (
+                '2026-11-27 19:16:10 [Inference] {"modelName":"QWEN3_7_MAX",'
+                '"deviceModel":"QWEN3_7_MAX","modelCode":"QWEN3_7_MAX"}\n'
+            )
+            * 100,
+        )
+        self.assertEqual(info["手机型号"], "V2509A")
+
+    def test_no_phone_model_is_guessed_from_model_names_or_message_contents(self):
+        info = self.import_versions(
+            "native_android_2026_11_27.log",
+            "2026-11-27 17:06:11 androidVersion=16, appVersion=0.3.0\n"
+            "2026-11-27 19:16:10 [AI] modelName=QWEN3_7_MAX modelCode=QWEN3_7_MAX\n"
+            '2026-11-27 19:16:11 [Message] "iPhone18,2" device_model=QWEN3_7_MAX\n',
+        )
+        self.assertNotIn("手机型号", info)
+        self.assertEqual(info["App版本"], "0.3.0")
+
     def test_full_versions_preserve_dotted_builds_prerelease_and_metadata(self):
         for key_value, expected in (
             ('appVersion=1.0.8, appVersionBuild="01.00.08.0235"', "1.0.8.235"),

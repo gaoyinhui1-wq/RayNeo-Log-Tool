@@ -1,3 +1,3 @@
 """RayNeo log viewer and multi-provider AI analysis."""
 
-__version__ = "2.4.3"
+__version__ = "2.4.4"

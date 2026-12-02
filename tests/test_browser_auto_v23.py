@@ -6,6 +6,7 @@ import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from pathlib import Path
+from types import SimpleNamespace
 from rayneo.browser_auto import (
     BrowserAutoClient,
     allowed_url,
@@ -66,6 +67,15 @@ class BrowserAutoTests(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 client.infer("web", "x", "x", lambda: True)
             launch.assert_not_called()
+
+    def test_auth_redirect_requests_normal_login_before_sending(self):
+        client = BrowserAutoClient("GPT")
+        client.page = SimpleNamespace(
+            url="https://accounts.google.com/v3/signin/rejected",
+            is_closed=lambda: False,
+        )
+        with self.assertRaisesRegex(RuntimeError, "登录GPT"):
+            client.composer(lambda: False)
 
     @unittest.skipUnless(
         os.environ.get("RAYNEO_TEST_BROWSER") == "1",

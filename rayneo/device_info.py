@@ -38,28 +38,33 @@ _APP_BUILD_NUMBER = re.compile(
 )
 _APP_BUILD_IN_PARENS = re.compile(r"[ \t]*\(([0-9]+(?:\.[0-9]+)*)\)")
 _APP_PROCESS_ID = re.compile(r"\[pid=(\d+)\]", re.I)
+PHONE_MODEL_MARKERS = (
+    "phonemodel",
+    "phone-model",
+    "phone_model",
+    "build.model",
+    "ro.product.model",
+    "modelcode",
+    "hw.machine",
+    "androiddeviceinfo",
+)
+_PHONE_MODEL_VALUE = r"""("[^"\r\n]+"|'[^'\r\n]+'|[^,|}\]\r\n]+?(?=[ \t]+[\w.]+[ \t]*[:=]|[,|}\]\r\n]|$))"""
 
 
 DEVICE_FIELD_PATTERNS = {
     "手机型号": [
         re.compile(
-            r'\b(?:phoneModel|phone-model|modelName)\s*[:=]\s*["\']?(iPhone\d{1,2},\d{1,2})',
-            re.I,
-        ),
-        re.compile(r'["\']phone-model["\']\s*[:=]\s*["\']([^"\']+)', re.I),
-        re.compile(r'["\']phoneModel["\']\s*[:=]\s*["\']([^"\']+)', re.I),
-        re.compile(r"\bphoneModel\s*[:=]\s*([^,}\]]+)", re.I),
-        re.compile(r'\bmodelName\s*[:=]\s*["\']?([^,"\'}\]]+)', re.I),
-        re.compile(
-            r"""\b(?:Build\.MODEL|ro\.product\.model|phone_model|deviceModel|device_model|modelCode|hw\.machine)["']?[ \t]*[:=][ \t]*"""
-            r"""("[^"\r\n]+"|'[^'\r\n]+'|[^|}\]\r\n]+?(?=[ \t]+[\w.]+[ \t]*[:=]|[|}\]\r\n]|,(?!\d)|$))""",
+            r"""\b(?:phone[-_]?model|modelCode|hw\.machine)["']?[ \t]*[:=][ \t]*["']?(iPhone\d{1,2},\d{1,2})\b""",
             re.I,
         ),
         re.compile(
-            r"""\bAndroidDeviceInfo\b[^\r\n]*?\bmodel["']?\s*[:=]\s*["']?([^,"'|\r\n}\]]+)""",
+            rf"""\b(?:phone[-_]?model|Build\.MODEL|ro\.product\.model)["']?[ \t]*[:=][ \t]*{_PHONE_MODEL_VALUE}""",
             re.I,
         ),
-        re.compile(r"\b(iPhone(?:1[3-9]|2[0-9])[,0-9A-Za-z-]*)\b", re.I),
+        re.compile(
+            rf"""\bAndroidDeviceInfo\b[^\r\n]*?\b(?:model|deviceModel|device_model)["']?[ \t]*[:=][ \t]*{_PHONE_MODEL_VALUE}""",
+            re.I,
+        ),
     ],
     "手机系统版本": [
         re.compile(
@@ -127,7 +132,14 @@ DEVICE_SUMMARY_FIELDS = (
 
 
 def device_summary_lines(info, show_unknown=False):
-    essential = {"眼镜SN", "App版本", "手机系统版本", "RayneoNet SDK", "眼镜系统版本"}
+    essential = {
+        "眼镜SN",
+        "App版本",
+        "手机型号",
+        "手机系统版本",
+        "RayneoNet SDK",
+        "眼镜系统版本",
+    }
     return [
         f"{label}：{info.get(key) or '未知'}"
         for key, label in DEVICE_SUMMARY_FIELDS
@@ -440,20 +452,7 @@ def extract_device_info(files_content, reference_time=None):
     info["手机平台"] = detect_phone_platform(files_content)
 
     markers = {
-        "手机型号": (
-            "phoneModel",
-            "phone-model",
-            "modelName",
-            "iPhone",
-            "Build.MODEL",
-            "ro.product.model",
-            "phone_model",
-            "deviceModel",
-            "device_model",
-            "modelCode",
-            "hw.machine",
-            "AndroidDeviceInfo",
-        ),
+        "手机型号": PHONE_MODEL_MARKERS,
         "手机系统版本": (
             "phoneVersion",
             "phone-os-version",

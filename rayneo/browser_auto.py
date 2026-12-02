@@ -3,11 +3,16 @@
 import json
 import os
 import re
+import subprocess
 import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
-from .browser_runtime import bundled_browser_directory, load_browser_automation
+from .browser_runtime import (
+    bundled_browser_directory,
+    installed_browser,
+    load_browser_automation,
+)
 from .web_account import WEB_URLS
 
 DOMAINS = {
@@ -85,6 +90,18 @@ def profile_path(provider):
     )
 
 
+def preferred_browser(folder):
+    try:
+        return (folder / "browser.txt").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def remember_browser(folder, channel):
+    # The same installed browser must reopen this profile after sign-in.
+    (folder / "browser.txt").write_text(channel, encoding="ascii")
+
+
 def extract_reply(visible_text, marker, stage):
     """Accept only a complete JSON reply with this round's random boundaries."""
     start, end = "RAYNEO_BEGIN_" + marker, "RAYNEO_END_" + marker
@@ -127,6 +144,7 @@ class BrowserAutoClient:
     submit_timeout = 12
     headless = False
     channels = ("msedge", "chrome", "chromium")
+    chromium_sandbox = True
 
     def __init__(self, provider, progress=lambda *_: None):
         self.provider, self.progress = provider, progress
@@ -143,33 +161,27 @@ class BrowserAutoClient:
         self.pw = sync_playwright().start()
         folder = profile_path(self.provider)
         folder.mkdir(parents=True, exist_ok=True)
-        preference = folder / "browser.txt"
-        preferred = (
-            preference.read_text(encoding="ascii").strip()
-            if preference.is_file()
-            else ""
-        )
+        preferred = preferred_browser(folder)
         channels = list(dict.fromkeys([preferred, *self.channels]))
         for channel in channels:
             if channel not in ("msedge", "chrome", "chromium"):
                 continue
             try:
-                if (
-                    channel == "chromium"
-                    and not Path(self.pw.chromium.executable_path).is_file()
-                ):
+                executable = (
+                    Path(self.pw.chromium.executable_path)
+                    if channel == "chromium"
+                    else installed_browser(channel)
+                )
+                if channel == "chromium" and not executable.is_file():
                     continue
                 self.context = self.pw.chromium.launch_persistent_context(
                     str(folder / channel),
                     channel=channel if channel != "chromium" else None,
                     headless=self.headless,
+                    chromium_sandbox=self.chromium_sandbox,
                     timeout=15_000,
                     no_viewport=True,
-                    executable_path=(
-                        self.pw.chromium.executable_path
-                        if channel == "chromium"
-                        else None
-                    ),
+                    executable_path=executable,
                 )
             except Exception:
                 if channel == preferred:
@@ -179,7 +191,7 @@ class BrowserAutoClient:
                     ) from None
                 continue
             try:
-                preference.write_text(channel, encoding="ascii")
+                remember_browser(folder, channel)
             except OSError:
                 pass
             break
@@ -226,21 +238,48 @@ class BrowserAutoClient:
     def login(self, cancelled):
         if cancelled():
             raise InterruptedError()
-        self.open()
-        self.progress(5, f"登录 {self.provider} 后关闭账号窗口。")
-        while not cancelled():
-            pages = self.context.pages
-            if not pages:
-                return
-            try:
-                pages[0].wait_for_timeout(250)
-            except Exception:
-                if not self.context.pages or all(
-                    p.is_closed() for p in self.context.pages
-                ):
-                    return
-                time.sleep(0.25)
-        raise InterruptedError()
+        folder = profile_path(self.provider)
+        folder.mkdir(parents=True, exist_ok=True)
+        preferred = preferred_browser(folder)
+        system_channels = ("msedge", "chrome")
+        channels = (
+            (preferred, *system_channels)
+            if preferred in system_channels
+            else system_channels
+        )
+        for channel in dict.fromkeys(channels):
+            if executable := installed_browser(channel):
+                break
+        else:
+            channel = "chromium"
+            with load_browser_automation()() as pw:
+                executable = Path(pw.chromium.executable_path)
+            if not executable.is_file():
+                raise RuntimeError(
+                    "请完整解压便携版，或用已安装的 Edge 或 Chrome 登录。"
+                )
+        profile = folder / channel
+        process = subprocess.Popen(
+            [
+                str(executable),
+                f"--user-data-dir={profile}",
+                "--disable-background-mode",
+                "--no-first-run",
+                "--new-window",
+                WEB_URLS[self.provider],
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.progress(5, f"登录 {self.provider} 后关闭这次打开的浏览器窗口。")
+        while process.poll() is None:
+            if cancelled():
+                raise InterruptedError()
+            time.sleep(0.2)
+        if process.returncode != 0:
+            raise RuntimeError(f"{self.provider} 登录窗口异常退出，请关掉窗口后重试。")
+        remember_browser(folder, channel)
 
     @staticmethod
     def one_visible(page, selectors, editable=False):
@@ -267,6 +306,11 @@ class BrowserAutoClient:
         self.progress(22 if self.round == 1 else 70, f"等待 {self.provider} 就绪…")
         while time.monotonic() < until:
             self.check(cancelled)
+            if urlsplit(self.page.url).hostname in {
+                "accounts.google.com",
+                "auth.openai.com",
+            }:
+                raise RuntimeError(f"请先用工具栏的「登录{self.provider}」完成登录。")
             if allowed_url(self.provider, self.page.url):
                 if self.challenge():
                     raise RuntimeError(f"{self.provider} 需要验证。请先完成账号登录。")
@@ -276,7 +320,7 @@ class BrowserAutoClient:
                         return item
             time.sleep(0.4)
         raise RuntimeError(
-            f"{self.provider} 的聊天输入框未就绪。请检查登录或当前模型。"
+            f"{self.provider} 的聊天输入框未就绪。请先确认账号登录和当前模型。"
         )
 
     def challenge(self):

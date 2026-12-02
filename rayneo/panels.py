@@ -4,7 +4,8 @@ from html import escape
 from math import ceil
 from pathlib import Path
 
-from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt, pyqtSignal
+from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QTextOption
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -244,12 +245,19 @@ class DeviceInfoPanel(QFrame):
         self.details.setAccessibleName("设备信息")
         self.details.setReadOnly(True)
         self.details.setUndoRedoEnabled(False)
-        self.details.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.details.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.details.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.details.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.details.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.details.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.details.document().setDocumentMargin(2)
         self.highlighter = VSCodeReportHighlighter(self.details.document())
+        self._fit_timer = QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.timeout.connect(self._fit_details)
+        self.details.document().documentLayout().documentSizeChanged.connect(
+            lambda _: self._fit_timer.start()
+        )
         layout.addWidget(self.details)
         self.heading.toggled.connect(self._set_expanded)
         self.hide()
@@ -259,10 +267,16 @@ class DeviceInfoPanel(QFrame):
             Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
         )
         self.details.setVisible(expanded)
+        if expanded:
+            self._fit_timer.start()
 
     def set_text(self, text):
         self.details.setPlainText(text)
         self.details.setToolTip(text)
+        self.show()
+        self._fit_timer.start()
+
+    def _fit_details(self):
         document = self.details.document()
         layout = document.documentLayout()
         block = document.firstBlock()
@@ -270,8 +284,8 @@ class DeviceInfoPanel(QFrame):
         while block.isValid():
             height += layout.blockBoundingRect(block).height()
             block = block.next()
-        self.details.setFixedHeight(ceil(height))
-        self.show()
+        if self.details.height() != ceil(height):
+            self.details.setFixedHeight(ceil(height))
 
     def set_info(self, info):
         self.set_text("\n".join(device_summary_lines(info, show_unknown=True)))

@@ -1,10 +1,15 @@
 """Offline browser fixture for the packaged application self-check."""
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest.mock import patch
 
 from .browser_auto import BrowserAutoClient, WEB_URLS
+from .browser_runtime import installed_browser
 
 
 CHAT_FIXTURE = r"""<!doctype html><meta charset="utf-8">
@@ -43,18 +48,72 @@ send.onclick = () => {
 </script>"""
 
 
+def check_login(client, folder):
+    class SignInSite(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Set-Cookie", "rayneo_fixture=1; Max-Age=3600; Path=/")
+            self.end_headers()
+            self.wfile.write(b"<!doctype html><title>RayNeo sign-in fixture</title>")
+
+        def log_message(self, *_):
+            pass
+
+    channel = next(
+        (name for name in ("msedge", "chrome") if installed_browser(name)), "chromium"
+    )
+    spawn = subprocess.Popen
+
+    def offline_browser(command, **kwargs):
+        if not any(str(arg).startswith("--user-data-dir=") for arg in command):
+            return spawn(command, **kwargs)
+        assert not any(
+            flag in arg
+            for flag in ("--no-sandbox", "--enable-automation", "--remote-debugging")
+            for arg in command
+        )
+        switches = ["--headless", "--dump-dom"]
+        if os.name != "nt":
+            switches.append("--no-sandbox")  # Offline Linux CI container only.
+        return spawn([command[0], *switches, *command[1:]], **kwargs)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), SignInSite) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            page = f"http://127.0.0.1:{server.server_port}/"
+            with patch.dict(WEB_URLS, {client.provider: page}):
+                with patch("rayneo.browser_auto.subprocess.Popen", offline_browser):
+                    client.login(lambda: False)
+                assert (folder / "browser.txt").read_text() == channel
+                # A fresh Playwright process must be able to reuse the cookie
+                # saved by the normal browser, before visiting the fixture again.
+                with patch.dict(WEB_URLS, {client.provider: "about:blank"}):
+                    client.open()
+                if os.name == "nt":
+                    client.page.goto("chrome://version/")
+                    assert (
+                        "--no-sandbox"
+                        not in client.page.locator("#command_line").inner_text()
+                    )
+                assert any(
+                    cookie["name"] == "rayneo_fixture" and cookie["value"] == "1"
+                    for cookie in client.context.cookies(page)
+                )
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def run_browser_check(request, progress):
     from .gpt_job import _analyze
 
-    def browser_progress(value, message):
-        progress(value, message)
-        if value == 5 and request["task"] == "browser_login":
-            client.page.close()
-
     provider = request["provider"]
-    client = BrowserAutoClient(provider, browser_progress)
+    client = BrowserAutoClient(provider, progress)
     client.channels = ("chromium",)
     client.headless = True
+    client.chromium_sandbox = os.name == "nt"
     client.reply_timeout = 25
     with (
         TemporaryDirectory(prefix="rayneo_browser_check_") as folder,
@@ -64,8 +123,7 @@ def run_browser_check(request, progress):
     ):
         try:
             if request["task"] == "browser_login":
-                client.login(lambda: False)
-                assert (Path(folder) / "browser.txt").read_text() == "chromium"
+                check_login(client, Path(folder))
                 return {"web_login_closed": True}
 
             client.open()

@@ -2,9 +2,35 @@
 
 import os
 from pathlib import Path
+import shutil
 import sys
 
 from . import __version__
+
+_WINDOWS_BROWSER_PATHS = {
+    "msedge": "Microsoft/Edge/Application/msedge.exe",
+    "chrome": "Google/Chrome/Application/chrome.exe",
+}
+
+
+def installed_browser(channel):
+    """Find the installed browser used for both login and analysis."""
+    if os.name == "nt":
+        relative = _WINDOWS_BROWSER_PATHS[channel]
+        for name in (
+            "LOCALAPPDATA",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "PROGRAMW6432",
+        ):
+            if root := os.environ.get(name):
+                path = Path(root) / relative
+                if path.is_file():
+                    return path
+        return None
+    name = {"msedge": "microsoft-edge", "chrome": "google-chrome"}[channel]
+    found = shutil.which(name) or shutil.which(name + "-stable")
+    return Path(found) if found else None
 
 
 def bundled_browser_directory():

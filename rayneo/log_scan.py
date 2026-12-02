@@ -6,6 +6,8 @@ from datetime import datetime
 import re
 from .device_info import (
     APP_VERSION_MARKER_GROUPS,
+    DEVICE_FIELD_PATTERNS,
+    PHONE_MODEL_MARKERS,
     _app_version_base,
     _path_time_hint,
     _read_app_version,
@@ -49,19 +51,7 @@ def trace_time_parser(path, fallback_year=None):
 METADATA_GROUPS = (
     *APP_VERSION_MARKER_GROUPS,
     ("sdkversion",),
-    (
-        "phonemodel",
-        "phone-model",
-        "modelname",
-        "build.model",
-        "ro.product.model",
-        "phone_model",
-        "devicemodel",
-        "device_model",
-        "modelcode",
-        "hw.machine",
-        "androiddeviceinfo",
-    ),
+    PHONE_MODEL_MARKERS,
     (
         "phoneversion",
         "phone-os-version",
@@ -191,6 +181,11 @@ def read_versions(paths):
                                     continue
                                 if _app_version_base(version) != version:
                                     app_builds.append(entry)
+                            if terms == PHONE_MODEL_MARKERS and not any(
+                                pattern.search(entry[1])
+                                for pattern in DEVICE_FIELD_PATTERNS["手机型号"]
+                            ):
+                                continue
                             group.append(entry)
                 entries = dict(entry for group in groups for entry in group)
                 entries.update(app_builds)

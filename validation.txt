@@ -1,8 +1,9 @@
-RayNeo Log Tool 2.4.3
+RayNeo Log Tool 2.4.4
 
 Regression suite: python tools/run_ci_tests.py
 Browser coverage: set RAYNEO_TEST_BROWSER=1 with a Playwright Chromium installed.
-The packaged EXE also runs the browser self-test against a local fixture.
+The packaged EXE checks that a regular browser saves a session and that the
+analysis browser can reopen it. The fixture also checks the Windows launch flags.
 It exercises two rounds, result return, original line navigation, find-next
 while waiting, cancellation and immediate restart. It does not contact a model
 provider or use an account.

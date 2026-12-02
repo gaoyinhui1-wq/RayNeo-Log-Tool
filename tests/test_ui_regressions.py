@@ -14,6 +14,25 @@ from gui_support import GuiCase
 
 
 class GuiRegressionTests(GuiCase):
+    def test_device_details_wrap_sdk_version_to_fit_the_sidebar(self):
+        version = "v1.1.54-ci.main.15998.28843+internal.ABCDEF"
+        self.win.resize(900, 660)
+        self.win.hsplit.setSizes([175, 725])
+        panel = self.win.device_panel
+        panel.set_info({"RayneoNet SDK": version})
+        details = panel.details
+        document = details.document()
+        block = document.find(version).block()
+        self.wait(lambda: block.layout().lineCount() > 1)
+        self.app.processEvents()
+        geometry = (
+            details.blockBoundingGeometry(document.lastBlock())
+            .translated(details.contentOffset())
+            .bottom()
+        )
+        self.assertGreaterEqual(details.viewport().height(), geometry)
+        self.assertIn(version, details.toPlainText())
+
     def test_downloads_shortcut_preserves_default_places(self):
         download = self.root / "Downloads"
         download.mkdir()
