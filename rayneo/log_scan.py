@@ -168,7 +168,7 @@ def read_versions(paths):
             result = scan_text_file(path, sample)
             if (result is None or not result[0]) and path in metadata_set:
                 result = (_extract_glasses_binary_metadata(path), True)
-        except OSError:
+        except (OSError, UnicodeError):
             continue
         if result is None or not result[0]:
             continue

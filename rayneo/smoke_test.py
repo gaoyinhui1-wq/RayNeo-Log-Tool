@@ -49,7 +49,10 @@ def run_checks():
             if condition():
                 return
             time.sleep(0.005)
-        raise RuntimeError("Application smoke test timed out")
+        raise RuntimeError(
+            f"Application smoke test timed out ({window.lbl_status.text()}; "
+            f"{window.statusBar().currentMessage()})"
+        )
 
     def dialog_error(_parent, title, message, *_args, **_kwargs):
         errors.append(f"{title}: {message}")
@@ -128,6 +131,11 @@ def run_checks():
                     # then run both rounds on the same UI without reinstalling anything.
                     window._start_gpt_job("browser_self_test", stall=True, **request)
                     wait_for(lambda: "等待第 1/2 轮" in window.lbl_status.text())
+                    window.search_input.setText("subscribe")
+                    window.btn_next.click()
+                    wait_for(lambda: window.viewer.selected_text() == "subscribe")
+                    assert window._analysis_pending and window.btn_cancel.isEnabled()
+                    checks.append("find next while waiting for an AI reply")
                     started = time.monotonic()
                     window.cancel_tasks()
                     wait_for(lambda: not window._busy())

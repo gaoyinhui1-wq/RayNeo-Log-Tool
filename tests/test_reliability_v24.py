@@ -70,12 +70,30 @@ class EncodingTests(unittest.TestCase):
             corpus = LogCorpus([str(path)], SCOPE, lambda: False, lambda *_: None)
             manifest, sample = corpus.sample()
             self.assertIn("大小=", manifest)
-            self.assertEqual(len(sample.splitlines()), 1)
+            self.assertEqual(len(sample.splitlines()), 4)
             self.assertFalse(corpus.complete)
             found, summary = corpus.retrieve(["鉴权"])
             self.assertIn("F1:L45001 蓝牙鉴权失败", found)
             self.assertEqual(found.count("F1:L45001"), 1)
             self.assertIn('"鉴权": 1', summary)
+
+    def test_large_log_planning_does_not_send_out_of_range_prefix(self):
+        from datetime import datetime
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "眼镜.log"
+            path.write_text(
+                "2026-12-01 12:00:00 OUTSIDE_RANGE\n" * 20000, encoding="utf-8"
+            )
+            scope = {
+                **SCOPE,
+                "mode": "按测试周期分析",
+                "start": datetime(2026, 12, 2),
+                "end": datetime(2026, 12, 3),
+            }
+            corpus = LogCorpus([str(path)], scope, lambda: False, lambda *_: None)
+            self.assertEqual(corpus.sample()[1], "")
+            self.assertEqual(corpus.retrieve(["OUTSIDE_RANGE"])[0], "")
 
     def test_cancel_propagates(self):
         with tempfile.TemporaryDirectory() as td:

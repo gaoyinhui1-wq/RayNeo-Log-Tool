@@ -130,7 +130,17 @@ class LogCorpus:
                 if size > PLAN_FILE_BYTES:
                     # Planning needs source hints, not an exact count of every
                     # row. A giant line cannot grow the planning buffer.
-                    return size, None, None, [(1, stream.readline(PLAN_LINE_BYTES))], []
+                    parse = self._parser(path)
+                    remaining = PLAN_LINE_BYTES
+                    rows = []
+                    for number in range(1, 5):
+                        raw = stream.readline(remaining)
+                        if not raw:
+                            break
+                        remaining -= len(raw)
+                        if scope_match(parse(raw), self.scope):
+                            rows.append((number, raw))
+                    return size, None, None, rows, []
                 parse = self._parser(path)
                 first, tail, complete = [], deque(maxlen=3), []
                 n = scoped = used = 0

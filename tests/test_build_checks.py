@@ -37,7 +37,8 @@ class BuildChecks(unittest.TestCase):
                 text=True,
                 timeout=70,
             )
-            self.assertEqual(completed.returncode, 0, completed.stderr)
+            diagnostic = report.read_text(encoding="utf-8") if report.is_file() else ""
+            self.assertEqual(completed.returncode, 0, completed.stderr + diagnostic)
             result = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual(result["status"], "passed")
             self.assertIn("Qt rendering", result["checks"])
