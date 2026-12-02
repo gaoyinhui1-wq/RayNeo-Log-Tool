@@ -1,0 +1,7 @@
+只需安装一次。请在你用来打开 ChatGPT 的 Edge 或 Chrome 中安装。
+
+1. 地址栏输入 edge://extensions 或 chrome://extensions。
+2. 开启「开发人员模式」，点「加载解压缩的扩展」。
+3. 选择包含本说明和 manifest.json 的 chatgpt-extension 文件夹。
+
+在浏览器登录 ChatGPT 后，在 RayNeo 日志工具里打开已解压的日志，点「转入 ChatGPT」，填写问题并转入。网页草稿中会出现问题和一个 TXT 附件。核对后在网页发送。
