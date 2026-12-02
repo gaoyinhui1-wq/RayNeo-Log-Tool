@@ -1,7 +1,9 @@
 import json
 import os
 import shutil
+import sys
 import unittest
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from pathlib import Path
 from rayneo.browser_auto import (
@@ -10,9 +12,28 @@ from rayneo.browser_auto import (
     extract_reply,
     profile_path,
 )
+from rayneo.browser_runtime import load_browser_automation
 
 
 class BrowserAutoTests(unittest.TestCase):
+    def test_source_install_diagnosis_preserves_missing_module_name(self):
+        with patch.dict(sys.modules, {"playwright.sync_api": None}):
+            with self.assertRaisesRegex(
+                RuntimeError, "源码版.*[\s\S]*playwright.sync_api"
+            ):
+                load_browser_automation()
+
+    def test_incomplete_extraction_names_the_missing_file(self):
+        with (
+            TemporaryDirectory() as folder,
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(sys, "_MEIPASS", folder, create=True),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "便携版.*browser_runtime/playwright/sync_api/__init__.py"
+            ):
+                load_browser_automation()
+
     def test_origin(self):
         self.assertTrue(allowed_url("豆包", "https://www.doubao.com/chat/"))
         for url in (

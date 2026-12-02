@@ -1,6 +1,7 @@
 """Build and verify a portable Windows x64 bundle using the active Python."""
 
 import argparse
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,24 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "RayNeo_Log_Tool"
+
+
+def stage_browser_runtime(bundle):
+    internal = bundle / "_internal"
+    runtime = internal / "browser_runtime"
+    for name in ("playwright", "greenlet"):
+        location = next(iter(find_spec(name).submodule_search_locations))
+        shutil.copytree(
+            location,
+            runtime / name,
+            ignore=shutil.ignore_patterns("__pycache__", "tests"),
+            dirs_exist_ok=True,
+        )
+    # The runtime opens the on-disk package explicitly. Reuse a single driver
+    # tree when the upstream PyInstaller hook also collected a copy.
+    duplicate_driver = internal / "playwright" / "driver"
+    if duplicate_driver.is_dir():
+        shutil.rmtree(duplicate_driver)
 
 
 def main():
@@ -67,6 +86,8 @@ def main():
             "cryptography",
             "--collect-all",
             "playwright",
+            "--hidden-import",
+            "greenlet._greenlet",
             "--add-data",
             f"异常判定规则.json{os.pathsep}.",
             "RayNeo_Log_Tool.py",
@@ -77,6 +98,7 @@ def main():
     executable = bundle / f"{NAME}.exe"
     if not executable.is_file():
         raise RuntimeError(f"PyInstaller did not create {executable}")
+    stage_browser_runtime(bundle)
     shutil.copytree(
         browser,
         bundle / "browser",

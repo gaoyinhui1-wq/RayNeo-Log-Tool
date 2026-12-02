@@ -1,10 +1,10 @@
 """Offline browser fixture for the packaged application self-check."""
 
-import os
-import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from .browser_auto import BrowserAutoClient, bundled_browser_directory
+from .browser_auto import BrowserAutoClient, WEB_URLS
 
 
 CHAT_FIXTURE = r"""<!doctype html><meta charset="utf-8">
@@ -44,35 +44,37 @@ send.onclick = () => {
 
 
 def run_browser_check(request, progress):
-    from playwright.sync_api import sync_playwright
     from .gpt_job import _analyze
 
-    directory = bundled_browser_directory()
-    if directory is not None:
-        assert directory.is_dir(), "Missing packaged Chromium"
-        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(directory)
+    def browser_progress(value, message):
+        progress(value, message)
+        if value == 5 and request["task"] == "browser_login":
+            client.page.close()
 
-    with sync_playwright() as playwright:
-        executable = playwright.chromium.executable_path
-        if not os.path.isfile(executable) and directory is None:
-            executable = shutil.which("chromium")
-        if not executable or not os.path.isfile(executable):
-            raise RuntimeError("Chromium is required for the browser smoke check")
-        browser = playwright.chromium.launch(executable_path=executable, headless=True)
+    provider = request["provider"]
+    client = BrowserAutoClient(provider, browser_progress)
+    client.channels = ("chromium",)
+    client.headless = True
+    client.reply_timeout = 25
+    with (
+        TemporaryDirectory(prefix="rayneo_browser_check_") as folder,
+        patch("rayneo.browser_auto.profile_path", return_value=Path(folder)),
+        patch.dict(WEB_URLS, {provider: "about:blank"}),
+        patch("rayneo.browser_auto.allowed_url", lambda _, url: url == "about:blank"),
+    ):
         try:
-            page = browser.new_page()
-            page.context.route("**/*", lambda route: route.abort())
-            page.set_content(CHAT_FIXTURE)
+            if request["task"] == "browser_login":
+                client.login(lambda: False)
+                assert (Path(folder) / "browser.txt").read_text() == "chromium"
+                return {"web_login_closed": True}
+
+            client.open()
+            client.context.route("**/*", lambda route: route.abort())
+            client.page.set_content(CHAT_FIXTURE)
             if request.get("stall"):
-                page.evaluate("window.stall = true")
-            client = BrowserAutoClient(request["provider"], progress)
-            client.page, client.context = page, page.context
-            client.reply_timeout = 25
-            with patch(
-                "rayneo.browser_auto.allowed_url", lambda _, url: url == "about:blank"
-            ):
-                result = _analyze(client, request, progress)
-            assert page.locator("main > article").count() == 2
+                client.page.evaluate("window.stall = true")
+            result = _analyze(client, request, progress)
+            assert client.page.locator("main > article").count() == 2
             return result
         finally:
-            browser.close()
+            client.close()

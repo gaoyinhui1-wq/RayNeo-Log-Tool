@@ -36,7 +36,9 @@ class AIProcess(AnalysisProcess):
 def execute_ai(request, progress):
     task = request["task"]
     provider = request["provider"]
-    if task == "browser_self_test":
+    if task == "browser_self_test" or (
+        task == "browser_login" and request.get("offline_fixture") is True
+    ):
         from .ai_browser_check import run_browser_check
 
         return run_browser_check(request, progress)

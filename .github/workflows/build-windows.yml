@@ -63,3 +63,28 @@ jobs:
             build/RayNeo_Log_Tool/warn-RayNeo_Log_Tool.txt
           if-no-files-found: ignore
           retention-days: 7
+  verify-download:
+    needs: windows-x64
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: RayNeo-Log-Tool-Windows-x64
+          path: ${{ runner.temp }}/RayNeo 验证
+      - name: Run login and analysis from the downloaded portable package
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'RayNeo 验证'
+          $exe = Join-Path $package 'RayNeo_Log_Tool.exe'
+          $report = Join-Path $env:RUNNER_TEMP 'download-smoke-test.json'
+          $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $env:RUNNER_TEMP 'unused browsers'
+          $env:PLAYWRIGHT_NODEJS_PATH = Join-Path $env:RUNNER_TEMP 'unused node.exe'
+          $result = Start-Process -FilePath $exe -ArgumentList @('--smoke-test', '--smoke-test-output', ('"' + $report + '"')) -Wait -PassThru
+          $check = Get-Content -LiteralPath $report -Raw -Encoding UTF8
+          Write-Output $check
+          if ($result.ExitCode -ne 0 -or ($check | ConvertFrom-Json).status -ne 'passed') {
+            throw "Downloaded portable package failed the smoke test"
+          }

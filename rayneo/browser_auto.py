@@ -3,11 +3,11 @@
 import json
 import os
 import re
-import sys
 import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
+from .browser_runtime import bundled_browser_directory, load_browser_automation
 from .web_account import WEB_URLS
 
 DOMAINS = {
@@ -56,14 +56,6 @@ ASSISTANT_MESSAGES = (
     '[data-message-author-role="assistant"], [data-role="assistant"], '
     '[data-testid="assistant-message"], model-response'
 )
-
-
-def bundled_browser_directory():
-    return (
-        Path(sys.executable).parent / "browser"
-        if getattr(sys, "frozen", False)
-        else None
-    )
 
 
 def allowed_url(provider, url):
@@ -133,6 +125,8 @@ class BrowserAutoClient:
     reply_timeout = 180
     composer_timeout = 90
     submit_timeout = 12
+    headless = False
+    channels = ("msedge", "chrome", "chromium")
 
     def __init__(self, provider, progress=lambda *_: None):
         self.provider, self.progress = provider, progress
@@ -144,13 +138,7 @@ class BrowserAutoClient:
     def open(self):
         if self.context is not None:
             return
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            raise RuntimeError("浏览器组件缺失。请完整解压便携版。") from None
-        bundled = bundled_browser_directory()
-        if bundled is not None and bundled.is_dir():
-            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(bundled)
+        sync_playwright = load_browser_automation()
         self.progress(20, f"正在连接 {self.provider}…")
         self.pw = sync_playwright().start()
         folder = profile_path(self.provider)
@@ -161,7 +149,7 @@ class BrowserAutoClient:
             if preference.is_file()
             else ""
         )
-        channels = list(dict.fromkeys([preferred, "msedge", "chrome", "chromium"]))
+        channels = list(dict.fromkeys([preferred, *self.channels]))
         for channel in channels:
             if channel not in ("msedge", "chrome", "chromium"):
                 continue
@@ -174,9 +162,14 @@ class BrowserAutoClient:
                 self.context = self.pw.chromium.launch_persistent_context(
                     str(folder / channel),
                     channel=channel if channel != "chromium" else None,
-                    headless=False,
+                    headless=self.headless,
                     timeout=15_000,
                     no_viewport=True,
+                    executable_path=(
+                        self.pw.chromium.executable_path
+                        if channel == "chromium"
+                        else None
+                    ),
                 )
             except Exception:
                 if channel == preferred:
@@ -192,7 +185,13 @@ class BrowserAutoClient:
             break
         if self.context is None:
             self.close()
-            raise RuntimeError("账号窗口未能启动。请完整解压便携版后重试。")
+            if bundled_browser_directory() and not bundled_browser_directory().is_dir():
+                raise RuntimeError(
+                    "账号窗口找不到 browser 文件夹。请完整解压新版 ZIP。"
+                )
+            raise RuntimeError(
+                f"{self.provider} 的账号窗口无法启动。请关闭已有账号窗口后重试。"
+            )
         self.page = (
             self.context.pages[0] if self.context.pages else self.context.new_page()
         )

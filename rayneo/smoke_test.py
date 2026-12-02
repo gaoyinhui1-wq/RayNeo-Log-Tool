@@ -131,6 +131,20 @@ def run_checks():
                     getattr(sys, "frozen", False)
                     or os.environ.get("RAYNEO_TEST_BROWSER") == "1"
                 ):
+                    start_job = window._start_gpt_job
+                    with patch.object(
+                        window,
+                        "_start_gpt_job",
+                        side_effect=lambda operation, **data: start_job(
+                            operation, offline_fixture=True, **data
+                        ),
+                    ):
+                        window.btn_rules.click()
+                    wait_for(lambda: not window._busy())
+                    assert "登录窗口已关闭" in window.lbl_status.text()
+                    checks.append(
+                        "account button launches the browser and closes normally"
+                    )
                     # Cancel while the live Chromium process is waiting on a reply,
                     # then run both rounds on the same UI without reinstalling anything.
                     window._start_gpt_job("browser_self_test", stall=True, **request)
