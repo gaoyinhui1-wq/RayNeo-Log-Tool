@@ -564,11 +564,9 @@ class AppWindow(QMainWindow):
         # No inert wrap control: wrapping millions of lines needs its own layout index.
         bl.addWidget(QLabel("字号"))
         self.font_size = QComboBox()
-        self.font_size.addItems(["8", "9", "10", "11", "12"])
-        self.font_size.setCurrentText("9")
-        self.font_size.currentTextChanged.connect(
-            lambda s: self.viewer.set_code_font(int(s))
-        )
+        self.font_size.addItems([str(size) for size in range(7, 19)])
+        self.font_size.setToolTip("同步调整日志和筛选结果的字号（Ctrl + 滚轮）")
+        self.font_size.currentTextChanged.connect(self.viewer.set_code_font)
         bl.addWidget(self.font_size)
         el.addWidget(bottom)
         self.vsplit.addWidget(container)
@@ -603,7 +601,6 @@ class AppWindow(QMainWindow):
         )
         self.tbl_matches.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tbl_matches.verticalHeader().setVisible(False)
-        self.tbl_matches.verticalHeader().setDefaultSectionSize(21)
         self.tbl_matches.verticalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Fixed
         )
@@ -636,6 +633,9 @@ class AppWindow(QMainWindow):
         )
         self.match_model.modelReset.connect(self._reset_match_scroll)
         self.tbl_matches.doubleClicked.connect(self.match_clicked)
+        self.tbl_matches.viewport().installEventFilter(self)
+        self.viewer.code_font_changed.connect(self._sync_log_font)
+        self._sync_log_font(self.viewer.font().pointSize())
         match_page = QWidget()
         match_layout = QVBoxLayout(match_page)
         match_layout.setContentsMargins(0, 0, 0, 0)
@@ -706,6 +706,14 @@ class AppWindow(QMainWindow):
             QEvent.Type.Show,
         ):
             self.position_find_bar()
+        if (
+            event.type() == QEvent.Type.Wheel
+            and hasattr(self, "tbl_matches")
+            and obj is self.tbl_matches.viewport()
+            and event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
+            self.viewer.zoom_code_font(event.angleDelta().y())
+            return True
         if (
             obj is self.search_input
             and event.type() == QEvent.Type.KeyPress
@@ -2234,6 +2242,13 @@ class AppWindow(QMainWindow):
 
     def _reset_match_scroll(self):
         self.match_scroll.setValue(0)
+        self._resize_match_scroll()
+
+    def _sync_log_font(self, size):
+        self.font_size.setCurrentText(str(size))
+        self.tbl_matches.setFont(self.viewer.font())
+        row_height = max(21, self.tbl_matches.fontMetrics().height() + 6)
+        self.tbl_matches.verticalHeader().setDefaultSectionSize(row_height)
         self._resize_match_scroll()
 
     def _resize_match_scroll(self, *_):

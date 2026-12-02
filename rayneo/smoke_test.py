@@ -61,7 +61,8 @@ def run_checks():
         with tempfile.TemporaryDirectory(prefix="rayneo_smoke_") as temp:
             source = Path(temp) / "packaged_demo.log"
             source.write_text(
-                "2026-01-01 09:59:59 [App] appVersion=1.2.3, sdkVersion=4.5.6, androidVersion=15\n"
+                "2026-01-01 09:59:59 [PackageInfo] versionName=1.2.3 versionCode=526, "
+                "sdkVersion=4.5.6, Build.MODEL=Pixel 9 Pro, androidVersion=15\n"
                 "2026-01-01 10:00:00 [System] Bluetooth stack crashed\n"
                 "2026-01-01 10:00:00.500 ANCS subscribe failed\n"
                 "2026-01-01 10:00:01 [INFO] disconnect then "
@@ -84,8 +85,9 @@ def run_checks():
                 window.start_preview([str(source)], True)
                 wait_for(lambda: not window._busy() and window.file_read_worker is None)
                 assert "Bluetooth stack crashed" in window.viewer._log
-                assert window.device_info.get("App版本") == "1.2.3"
+                assert window.device_info.get("App版本") == "1.2.3+526"
                 assert window.device_info.get("RayneoNet SDK") == "v4.5.6"
+                assert window.device_info.get("手机型号") == "Pixel 9 Pro"
                 checks.append("file import, preview and device versions")
 
                 # Exercise the actual AI job and renderer without using a real account/allowance.
@@ -187,6 +189,13 @@ def run_checks():
                 )
                 assert len(window.match_model.rows) == 1
                 assert len(window.match_model.row_spans(0)) == 2
+                window.font_size.setCurrentText("16")
+                assert window.tbl_matches.font().pointSize() == 16
+                assert window.viewer.font().pointSize() == 16
+                window.viewer.zoom_code_font(-120)
+                assert window.font_size.currentText() == "15"
+                assert window.tbl_matches.font().pointSize() == 15
+                checks.append("log and filter result font sizes stay synchronized")
                 bar = window.match_scroll
                 assert bar.maximum() > 1024
                 bar.setValue(bar.maximum())

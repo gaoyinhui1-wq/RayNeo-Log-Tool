@@ -10,6 +10,35 @@ from .ingestion import (
     _is_phone_app_log,
 )
 
+_VERSION = r"[0-9]+(?:\.[0-9A-Za-z_-]+)+(?:\+[0-9A-Za-z.-]+)?"
+_STRIX_VERSION = rf"Strix OS\s+(?=[0-9]+(?:\.[0-9]+){{2}}){_VERSION}"
+APP_VERSION_MARKER_GROUPS = (
+    ("app_full_version", "app-version", "appversion"),
+    ("app_version", "cfbundleshortversionstring", "versionname", "version_name"),
+)
+_APP_FULL_VERSION = re.compile(
+    rf"""\b(?:app_full_version|appVersionBuild)["']?[ \t]*[:=][ \t]*["']?v?({_VERSION})""",
+    re.I,
+)
+_APP_EXPLICIT_VERSION = re.compile(
+    rf"""\b(?:app[-_]version|appVersionName|appVersion|CFBundleShortVersionString)["']?[ \t]*[:=][ \t]*["']?v?({_VERSION})""",
+    re.I,
+)
+_APP_VERSION_NAME = re.compile(
+    rf"""\b(?:versionName|version_name)["']?[ \t]*[:=][ \t]*["']?v?({_VERSION})""",
+    re.I,
+)
+_APP_METADATA = re.compile(
+    r"\b(?:PackageInfo|package_info(?:_plus)?|AppInfo|BuildConfig|com\.rayneo\.[\w.]+)\b|\[App\]",
+    re.I,
+)
+_APP_BUILD_NUMBER = re.compile(
+    r"""\b(?:appBuild(?:Number|Version)?|app[-_]build(?:[-_]number)?|buildNumber|build_number|build_version|versionCode|version_code|longVersionCode|CFBundleVersion)["']?[ \t]*[:=][ \t]*["']?([0-9]+(?:\.[0-9]+)*)(?![\w.+-])""",
+    re.I,
+)
+_APP_BUILD_IN_PARENS = re.compile(r"[ \t]*\(([0-9]+(?:\.[0-9]+)*)\)")
+_APP_PROCESS_ID = re.compile(r"\[pid=(\d+)\]", re.I)
+
 
 DEVICE_FIELD_PATTERNS = {
     "手机型号": [
@@ -22,38 +51,36 @@ DEVICE_FIELD_PATTERNS = {
         re.compile(r"\bphoneModel\s*[:=]\s*([^,}\]]+)", re.I),
         re.compile(r'\bmodelName\s*[:=]\s*["\']?([^,"\'}\]]+)', re.I),
         re.compile(
-            r'\b(?:Build\.MODEL|ro\.product\.model)\s*[:=]\s*["\']?([A-Za-z0-9_ +.\-]{3,48})',
+            r"""\b(?:Build\.MODEL|ro\.product\.model|phone_model|deviceModel|device_model|modelCode|hw\.machine)["']?[ \t]*[:=][ \t]*"""
+            r"""("[^"\r\n]+"|'[^'\r\n]+'|[^|}\]\r\n]+?(?=[ \t]+[\w.]+[ \t]*[:=]|[|}\]\r\n]|,(?!\d)|$))""",
+            re.I,
+        ),
+        re.compile(
+            r"""\bAndroidDeviceInfo\b[^\r\n]*?\bmodel["']?\s*[:=]\s*["']?([^,"'|\r\n}\]]+)""",
             re.I,
         ),
         re.compile(r"\b(iPhone(?:1[3-9]|2[0-9])[,0-9A-Za-z-]*)\b", re.I),
     ],
     "手机系统版本": [
-        re.compile(r'["\']phone-os-version["\']\s*[:=]\s*["\']([^"\']+)', re.I),
-        re.compile(r'["\']phoneVersion["\']\s*[:=]\s*["\']([^"\']+)', re.I),
-        re.compile(r'\bphoneVersion\s*[:=]\s*["\']?([^,"\'}\]]+)', re.I),
-        re.compile(r'\bsystemVersion\s*[:=]\s*["\']?([^,"\'}\]]+)', re.I),
-        re.compile(r'\biosVersion\s*[:=]\s*["\']?([^,"\'}\]]+)', re.I),
-        re.compile(r"\bOS Version:\s*(?:iPhone OS|iOS)\s+([0-9]+(?:\.[0-9]+)+)", re.I),
-        re.compile(r'\bandroidVersion\s*[:=]\s*["\']?([^,"\'}\]]+)', re.I),
         re.compile(
-            r"\b(?:ro\.build\.version\.release|Android OS|Android Version)\s*[:= ]+([0-9][0-9A-Za-z._-]*)",
+            r"""\b(?:phone[-_]os[-_]version|phoneVersion|systemVersion|iosVersion|androidVersion|harmony(?:os)?Version|ohosVersion)["']?[ \t]*[:=][ \t]*["']?"""
+            r"""((?:(?:iOS|Android|HarmonyOS|OpenHarmony)[ \t]+)?[0-9][0-9A-Za-z._+-]*)""",
             re.I,
         ),
-        re.compile(r'\bharmony(?:os)?Version\s*[:=]\s*["\']?([^,"\'}\]]+)', re.I),
-        re.compile(r'\bohosVersion\s*[:=]\s*["\']?([^,"\'}\]]+)', re.I),
-        re.compile(r"\b(?:HarmonyOS|OpenHarmony)\s*([0-9][0-9A-Za-z.\-_ ]*)", re.I),
-    ],
-    "App版本": [
-        re.compile(r'["\']app_full_version["\']\s*[:=]\s*["\']([^"\']+)', re.I),
-        re.compile(r'["\']app-version["\']\s*[:=]\s*["\']([^"\']+)', re.I),
-        re.compile(r'["\']appVersionBuild["\']\s*[:=]\s*["\']([^"\']+)', re.I),
-        re.compile(r'\bappVersionBuild\s*[:=]\s*["\']?([^,"\'}\]]+)', re.I),
-        re.compile(r'\bappVersion\s*[:=]\s*["\']?([^,"\'}\]]+)', re.I),
+        re.compile(
+            r"\bOS Version:[ \t]*(?:iPhone OS|iOS)[ \t]+([0-9][0-9A-Za-z._+-]*)",
+            re.I,
+        ),
+        re.compile(
+            r"""\b(?:ro\.build\.version\.release|Build\.VERSION\.RELEASE|Android OS|Android Version)["']?[ \t]*[:= ]+["']?([0-9][0-9A-Za-z._+-]*)""",
+            re.I,
+        ),
+        re.compile(r"\b(?:HarmonyOS|OpenHarmony)[ \t]*([0-9][0-9A-Za-z._+-]*)", re.I),
     ],
     "RayneoNet SDK": [
         re.compile(r'["\']sdkVersion["\']\s*[:=]\s*["\']([^"\']+)', re.I),
         re.compile(r'\bsdkVersion\s*[:=]\s*["\']?([^,"\'}\]]+)', re.I),
-        re.compile(r"RayneoNet-v([0-9][0-9A-Za-z.\-_]+)", re.I),
+        re.compile(rf"RayneoNet-v({_VERSION})", re.I),
     ],
     "眼镜名称": [
         re.compile(r'["\']deviceName["\']\s*[:=]\s*["\'](RayNeo[^"\']+)', re.I),
@@ -71,43 +98,18 @@ DEVICE_FIELD_PATTERNS = {
     ],
     "眼镜系统版本": [
         re.compile(
-            r'\bdeviceRomVersion\s*[:=]\s*["\']?(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})',
+            rf"""\b(?:deviceRomVersion|firmwareVersion|firmware_version|rom_version|glasses_version|osVersion)["']?[ \t]*[:=][ \t]*["']?({_STRIX_VERSION})""",
             re.I,
         ),
         re.compile(
-            r'\bfirmwareVersion\s*[:=]\s*["\']?(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})',
+            rf"""\bglass_os_version["']?[ \t]*[:=][^,}}\r\n]*?({_STRIX_VERSION})""",
             re.I,
         ),
-        re.compile(
-            r'\bfirmware_version\s*[:=]\s*["\']?(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})',
-            re.I,
-        ),
-        re.compile(
-            r'\brom_version\s*[:=]\s*["\']?(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})', re.I
-        ),
-        re.compile(
-            r'\bglasses_version\s*[:=]\s*["\']?(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})',
-            re.I,
-        ),
-        re.compile(
-            r"\bglass_os_version\s*[:=]\s*[^,}]*?(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})",
-            re.I,
-        ),
-        re.compile(
-            r'\bosVersion\s*[:=]\s*["\']?(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})', re.I
-        ),
-        re.compile(
-            r"OS_VERSION:.*?\bversion=(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})", re.I
-        ),
-        re.compile(r"\bos version is\s+(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})", re.I),
-        re.compile(r"getGlassOSVersion.*?(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})", re.I),
-        re.compile(r"软件:\s*(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})", re.I),
-        # small_core 与眼镜系统版本是同一版本来源，只合并到一个字段展示。
-        re.compile(r"\bsmall_core\s+(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})", re.I),
-        re.compile(
-            r"OS_VERSION:.*?source=small_core.*?\bversion=(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})",
-            re.I,
-        ),
+        re.compile(rf"OS_VERSION:.*?\bversion=({_STRIX_VERSION})", re.I),
+        re.compile(rf"\bos version is\s+({_STRIX_VERSION})", re.I),
+        re.compile(rf"getGlassOSVersion.*?({_STRIX_VERSION})", re.I),
+        re.compile(rf"软件[:：]\s*({_STRIX_VERSION})", re.I),
+        re.compile(rf"\bsmall_core\s+({_STRIX_VERSION})", re.I),
     ],
 }
 
@@ -177,7 +179,7 @@ def detect_phone_platform(files_content):
                 r"\bBluetoothGatt\b",
                 r"\bActivityManager\b",
                 r"\bonConnectionStateChange\b",
-                r"\b(?:Build\.MODEL|androidVersion)\b",
+                r"\b(?:Build\.MODEL|androidVersion|AndroidDeviceInfo|Build\.VERSION\.RELEASE)\b",
                 r"\bAndroidRuntime\b",
             ),
             "HarmonyOS": (
@@ -337,39 +339,95 @@ def _normalize_device_field_value(field, value):
     if not value:
         return value
     if field == "手机型号":
-        return resolve_phone_model(value)
+        return "" if value.lower().startswith("rayneo") else resolve_phone_model(value)
     if field == "RayneoNet SDK":
-        m = re.search(r"v?([0-9]+(?:\.[0-9A-Za-z_-]+)+)", value, re.I)
-        return ("v" + m.group(1)) if m else value
-    if field == "App版本":
-        m = re.search(r"([0-9]+(?:\.[0-9A-Za-z_-]+)+)", value)
-        if not m:
-            return value
-        version = m.group(1)
-        # 同一 App 版本在不同日志里可能写成 1.0.8.235 / 01.00.08.0235。
-        # 这里只去掉纯数字段的无意义前导 0，不改变版本段数和实际数值。
-        parts = version.split(".")
-        normalized = []
-        for part in parts:
-            if part.isdigit():
-                normalized.append(str(int(part)))
-            else:
-                normalized.append(part)
-        return ".".join(normalized)
+        m = re.search(_VERSION, value)
+        return ("v" + m.group()) if m else value
     if field == "手机系统版本":
         m = re.search(
-            r"\b(iOS|HarmonyOS|OpenHarmony)\s*([0-9]+(?:\.[0-9A-Za-z_-]+)*)",
+            r"\b(iOS|Android|HarmonyOS|OpenHarmony)\s*([0-9][0-9A-Za-z._+-]*)",
             value,
             re.I,
         )
         if m:
             return f"{m.group(1)} {m.group(2)}"
-        m = re.search(r"([0-9]+(?:\.[0-9A-Za-z_-]+)+)", value)
-        return m.group(1) if m else value
+        m = re.search(_VERSION, value)
+        return m.group() if m else value
     if field == "眼镜系统版本":
-        m = re.search(r"(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})", value, re.I)
-        return m.group(1) if m else value
+        m = re.search(_STRIX_VERSION, value, re.I)
+        return m.group() if m else value
     return value
+
+
+def _read_app_version(line):
+    explicit = _APP_FULL_VERSION.search(line) or _APP_EXPLICIT_VERSION.search(line)
+    match = explicit or _APP_VERSION_NAME.search(line)
+    if match is None or (explicit is None and not _APP_METADATA.search(line)):
+        return None
+    version = match.group(1)
+    # Normalize the numeric release segments, preserving CI suffixes and build IDs.
+    release = re.match(r"[0-9]+(?:\.[0-9]+)*", version)
+    base = ".".join(part.lstrip("0") or "0" for part in release.group().split("."))
+    version = base + version[release.end() :]
+    if "+" in version or len(base.split(".")) > 3:
+        return version
+    build = _APP_BUILD_IN_PARENS.match(line, match.end()) or _APP_BUILD_NUMBER.search(
+        line
+    )
+    return f"{version}+{build.group(1)}" if build else version
+
+
+def _app_version_base(version):
+    release = version.split("+", 1)[0]
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+){3,}", release):
+        return ".".join(release.split(".")[:3])
+    return release
+
+
+def _app_version_candidates(path, text, text_low, markers, priority):
+    seen = set()
+    for marker in markers:
+        end = len(text_low)
+        for _ in range(96):
+            pos = text_low.rfind(marker, 0, end)
+            if pos < 0:
+                break
+            start = text_low.rfind("\n", 0, pos) + 1
+            end = start
+            if start in seen:
+                continue
+            seen.add(start)
+            stop = text.find("\n", start)
+            line = text[start : stop if stop >= 0 else len(text)]
+            version = _read_app_version(line)
+            if version is None:
+                continue
+            pid = _APP_PROCESS_ID.search(line)
+            yield {
+                "value": version,
+                "time": _candidate_line_time(text, start, path),
+                "priority": priority,
+                "path": path,
+                "order": -start,
+                "pid": pid.group(1) if pid else None,
+            }
+
+
+def _complete_app_version(selected, candidates):
+    value = selected["value"]
+    if _app_version_base(value) != value or selected["pid"] is None:
+        return value
+    # Repeat lines in the same app process can contain only its short version.
+    # Carry over a build only if the source and release agree and there is one build.
+    builds = {
+        candidate["value"]
+        for candidate in candidates
+        if candidate["path"] == selected["path"]
+        and candidate["value"] != value
+        and _app_version_base(candidate["value"]) == value
+        and candidate["pid"] == selected["pid"]
+    }
+    return builds.pop() if len(builds) == 1 else value
 
 
 def extract_device_info(files_content, reference_time=None):
@@ -389,6 +447,12 @@ def extract_device_info(files_content, reference_time=None):
             "iPhone",
             "Build.MODEL",
             "ro.product.model",
+            "phone_model",
+            "deviceModel",
+            "device_model",
+            "modelCode",
+            "hw.machine",
+            "AndroidDeviceInfo",
         ),
         "手机系统版本": (
             "phoneVersion",
@@ -402,9 +466,14 @@ def extract_device_info(files_content, reference_time=None):
             "HarmonyOS",
             "OpenHarmony",
             "ro.build.version.release",
+            "Build.VERSION.RELEASE",
+            "phone_os_version",
+            "Android OS",
             "Android Version",
         ),
-        "App版本": ("appVersionBuild", "app_full_version", "app-version", "appVersion"),
+        "App版本": tuple(
+            marker for group in APP_VERSION_MARKER_GROUPS for marker in group
+        ),
         "RayneoNet SDK": ("sdkVersion", "RayneoNet-v"),
         "眼镜名称": ("deviceName", "设备名:"),
         "眼镜SN": (
@@ -429,6 +498,7 @@ def extract_device_info(files_content, reference_time=None):
             "os version is",
             "getGlassOSVersion",
             "软件:",
+            "软件：",
             "small_core",
             "source=small_core",
             "Strix OS",
@@ -464,6 +534,13 @@ def extract_device_info(files_content, reference_time=None):
         glass_side = _is_glasses_side_path(path) or _is_glasses_metadata_only(path)
         # 每个文件只做一次 lowercase，避免每个 marker 重复构造整份日志的小写副本。
         text_low = text.lower()
+        if len(text_low) != len(text):
+            # Keep character offsets aligned when lowercasing expands Unicode.
+            text_low = text.translate(
+                str.maketrans(
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
+                )
+            )
         present = None
         if automaton is not None:
             present = set()
@@ -477,14 +554,22 @@ def extract_device_info(files_content, reference_time=None):
         for field in fields:
             if glass_side and field not in {"眼镜SN", "眼镜名称", "眼镜系统版本"}:
                 continue
+            priority = _device_field_source_priority(field, path)
+            if field == "App版本":
+                app_markers = (
+                    marker
+                    for marker in markers[field]
+                    if present is None or marker in present
+                )
+                candidates[field].extend(
+                    _app_version_candidates(path, text, text_low, app_markers, priority)
+                )
+                continue
             patterns = list(DEVICE_FIELD_PATTERNS.get(field, []))
             if glass_side and field == "眼镜系统版本":
-                patterns.append(
-                    re.compile(r"\b(Strix OS\s+[0-9]+(?:\.[0-9]+){2,})", re.I)
-                )
+                patterns.append(re.compile(rf"\b({_STRIX_VERSION})", re.I))
             if not patterns:
                 continue
-            priority = _device_field_source_priority(field, path)
             hit_count = 0
             max_hits = 48 if field in version_fields else 96
             # 版本字段从文件尾部反向查找，保证升级后的新版本不会被日志开头大量旧版本挤掉。
@@ -579,7 +664,9 @@ def extract_device_info(files_content, reference_time=None):
         if not selected:
             continue
         value = selected["value"]
-        info[field] = resolve_phone_model(value) if field == "手机型号" else value
+        if field == "App版本":
+            value = _complete_app_version(selected, candidates[field])
+        info[field] = value
 
     # 业务连接日志里的眼镜名可信度更高；同样按问题时间取最近记录。
     connected_candidates = []

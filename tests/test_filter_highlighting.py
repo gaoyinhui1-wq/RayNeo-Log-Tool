@@ -6,8 +6,8 @@ import re
 import unittest
 from unittest.mock import patch
 
-from PyQt6.QtCore import QPoint, Qt
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtGui import QColor, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QStyle, QStyleOptionSlider
 from rayneo.matching import (
@@ -163,6 +163,54 @@ class FilterHighlightTests(GuiCase):
             self.win.match_model.data(self.win.match_model.index(0, 2)),
             "plain disconnect second DISCONNECT tail",
         )
+
+    def test_result_font_and_row_height_follow_log_zoom_without_refiltering(self):
+        self.load(("disconnect " + "长" * 1500 + "\n") * 40)
+        self.filter()
+        original = self.cell_image(False)
+        win = self.win
+        table = win.tbl_matches
+        rows = win.match_model.rows
+        spans = win.match_model.row_spans(0)
+        bar = win.match_scroll
+        bar.setValue(25)
+        initial_page = bar.pageStep()
+        initial_height = table.rowHeight(0)
+        win.font_size.setCurrentText("16")
+        self.app.processEvents()
+        self.assertEqual(win.viewer.font().pointSize(), 16)
+        self.assertEqual(table.font().pointSize(), 16)
+        self.assertGreater(table.rowHeight(0), initial_height)
+        self.assertLess(bar.pageStep(), initial_page)
+        self.assertEqual(bar.value(), 25)
+        bar.setValue(0)
+        enlarged = self.cell_image(False)
+        self.assertGreater(enlarged.height(), original.height())
+        self.assertGreater(
+            self.color_count(enlarged, HIT_BACKGROUND),
+            self.color_count(original, HIT_BACKGROUND),
+        )
+
+        for viewport, delta, expected in (
+            (table.viewport(), 120, 17),
+            (win.viewer.viewport(), -120, 16),
+        ):
+            event = QWheelEvent(
+                QPointF(10, 10),
+                QPointF(10, 10),
+                QPoint(),
+                QPoint(0, delta),
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.ControlModifier,
+                Qt.ScrollPhase.NoScrollPhase,
+                False,
+            )
+            self.app.sendEvent(viewport, event)
+            self.assertEqual(win.font_size.currentText(), str(expected))
+            self.assertEqual(table.font().pointSize(), expected)
+            self.assertEqual(win.viewer.font().pointSize(), expected)
+        self.assertIs(win.match_model.rows, rows)
+        self.assertEqual(win.match_model.row_spans(0), spans)
 
     def test_original_view_marks_all_hits_and_copies_exact_unicode(self):
         text = "😀 中文 disconnect and disconnect\n"

@@ -4,7 +4,13 @@ from pathlib import Path
 from collections import deque
 from datetime import datetime
 import re
-from .device_info import _path_time_hint, extract_device_info
+from .device_info import (
+    APP_VERSION_MARKER_GROUPS,
+    _app_version_base,
+    _path_time_hint,
+    _read_app_version,
+    extract_device_info,
+)
 from .indexing import token_automaton
 from .ingestion import (
     _extract_glasses_binary_metadata,
@@ -41,9 +47,21 @@ def trace_time_parser(path, fallback_year=None):
 
 
 METADATA_GROUPS = (
-    ("appversionbuild", "app_full_version", "app-version", "appversion"),
+    *APP_VERSION_MARKER_GROUPS,
     ("sdkversion",),
-    ("phonemodel", "phone-model", "modelname", "build.model", "ro.product.model"),
+    (
+        "phonemodel",
+        "phone-model",
+        "modelname",
+        "build.model",
+        "ro.product.model",
+        "phone_model",
+        "devicemodel",
+        "device_model",
+        "modelcode",
+        "hw.machine",
+        "androiddeviceinfo",
+    ),
     (
         "phoneversion",
         "phone-os-version",
@@ -55,6 +73,9 @@ METADATA_GROUPS = (
         "harmonyos",
         "openharmony",
         "ro.build.version.release",
+        "build.version.release",
+        "phone_os_version",
+        "android os",
         "android version",
         "os version:",
     ),
@@ -81,6 +102,7 @@ METADATA_GROUPS = (
         "os version is",
         "getglassosversion",
         "软件:",
+        "软件：",
         "small_core",
         "strix os",
     ),
@@ -142,6 +164,7 @@ def read_versions(paths):
 
             def sample(stream):
                 groups = [deque(maxlen=48) for _ in METADATA_GROUPS]
+                app_builds = deque(maxlen=16)
                 sdk = deque(maxlen=2)
 
                 def inspect_batch(base, lines):
@@ -157,10 +180,20 @@ def read_versions(paths):
                     stream, VERSION_MARKERS, inspect_batch
                 ):
                     lower = line.lower()
-                    for terms, group in zip(METADATA_GROUPS, groups):
+                    entry = number, line[:2000]
+                    for index, (terms, group) in enumerate(
+                        zip(METADATA_GROUPS, groups)
+                    ):
                         if any(term in lower for term in terms):
-                            group.append((number, line[:2000]))
+                            if index < len(APP_VERSION_MARKER_GROUPS):
+                                version = _read_app_version(entry[1])
+                                if version is None:
+                                    continue
+                                if _app_version_base(version) != version:
+                                    app_builds.append(entry)
+                            group.append(entry)
                 entries = dict(entry for group in groups for entry in group)
+                entries.update(app_builds)
                 explicit = bool(entries)
                 entries.update(sdk)
                 return "\n".join(text for _, text in sorted(entries.items())), explicit

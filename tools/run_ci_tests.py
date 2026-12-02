@@ -44,6 +44,7 @@ if __name__ == "__main__":
         "test_reliability_v24.py",
         "test_build_checks.py",
         "test_core.py",
+        "test_device_versions.py",
         "test_link_diagnostics.py",
         "test_ui_regressions.py",
         "test_filter_highlighting.py",

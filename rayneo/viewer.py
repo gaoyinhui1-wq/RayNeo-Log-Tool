@@ -168,6 +168,7 @@ class VirtualLogViewer(QAbstractScrollArea):
 
     cursorPositionChanged = pyqtSignal()
     selectionChanged = pyqtSignal()
+    code_font_changed = pyqtSignal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -637,9 +638,7 @@ class VirtualLogViewer(QAbstractScrollArea):
     def wheelEvent(self, event):
         steps = event.angleDelta().y() / 120
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self.set_code_font(
-                max(7, min(18, self._font.pointSize() + (1 if steps > 0 else -1)))
-            )
+            self.zoom_code_font(event.angleDelta().y())
         elif event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
             bar = self.horizontalScrollBar()
             bar.setValue(bar.value() - round(steps * 5))
@@ -708,15 +707,20 @@ class VirtualLogViewer(QAbstractScrollArea):
         self._wrap = bool(wrap)
         self.viewport().update()
 
+    def zoom_code_font(self, delta):
+        if delta:
+            self.set_code_font(self._font.pointSize() + (1 if delta > 0 else -1))
+
     def set_code_font(self, size):
-        self._font = QFont("Consolas", int(size))
-        self._font.setStyleHint(QFont.StyleHint.Monospace)
-        self._font.setFixedPitch(True)
-        self._font.setKerning(False)
+        size = max(7, min(18, int(size)))
+        if size == self._font.pointSize():
+            return
+        self._font.setPointSize(size)
         self.setFont(self._font)
         self._metrics()
         self._resize_scrollbars()
         self.viewport().update()
+        self.code_font_changed.emit(size)
 
     def current_line_col(self):
         return self._line_base + self._line + 1, self._column + 1
