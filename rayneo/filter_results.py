@@ -7,7 +7,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from .ingestion import escaped_binary_preview, text_encoding
+from .ingestion import escaped_binary_preview, text_decoders
 from .matching import LineMatcher
 
 
@@ -76,27 +76,26 @@ def write_filter_results(destination, paths, spec):
             before = count
             db.execute("SAVEPOINT source")
             try:
-                encoding = text_encoding(path)
-                if encoding is None:
+                decoders = text_decoders(path)
+                if not decoders:
                     text = escaped_binary_preview(path)
                     count, width = _save_matches(
                         db, source_id, io.StringIO(text), matcher, before
                     )
                 else:
-                    try:
-                        errors = "strict" if encoding == "utf-8-sig" else "replace"
-                        with open(path, encoding=encoding, errors=errors) as stream:
-                            count, width = _save_matches(
-                                db, source_id, stream, matcher, before
-                            )
-                    except UnicodeDecodeError:
-                        db.execute("ROLLBACK TO source")
-                        with open(path, encoding="gb18030", errors="replace") as stream:
-                            count, width = _save_matches(
-                                db, source_id, stream, matcher, before
-                            )
+                    for encoding in decoders:
+                        try:
+                            with open(path, encoding=encoding) as stream:
+                                count, width = _save_matches(
+                                    db, source_id, stream, matcher, before
+                                )
+                            break
+                        except UnicodeDecodeError:
+                            db.execute("ROLLBACK TO source")
+                    else:
+                        raise UnicodeError("日志编码无法识别")
                 longest = max(longest, width)
-            except OSError:
+            except (OSError, UnicodeError):
                 db.execute("ROLLBACK TO source")
                 skipped += 1
             db.execute("RELEASE source")

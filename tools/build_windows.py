@@ -30,6 +30,16 @@ def main():
         ],
         check=True,
     )
+    # Playwright's Python wheel contains its driver, not a browser.
+    # Build with a pinned Chromium so the end user can start without installers.
+    browser = ROOT / "build" / "rayneo-browser"
+    browser_env = dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=str(browser))
+    subprocess.run(
+        [sys.executable, "-m", "playwright", "install", "--no-shell", "chromium"],
+        check=True,
+        env=browser_env,
+        timeout=360,
+    )
     subprocess.run(
         [
             sys.executable,
@@ -55,6 +65,8 @@ def main():
             "lz4",
             "--collect-submodules",
             "cryptography",
+            "--collect-all",
+            "playwright",
             "--add-data",
             f"异常判定规则.json{os.pathsep}.",
             "RayNeo_Log_Tool.py",
@@ -65,11 +77,18 @@ def main():
     executable = bundle / f"{NAME}.exe"
     if not executable.is_file():
         raise RuntimeError(f"PyInstaller did not create {executable}")
+    shutil.copytree(
+        browser,
+        bundle / "browser",
+        ignore=shutil.ignore_patterns(".links"),
+        dirs_exist_ok=True,
+    )
     shutil.copy2(ROOT / "异常判定规则.json", bundle / "异常判定规则.json")
     (bundle / "使用说明.txt").write_text(
         "双击 RayNeo_Log_Tool.exe 启动，无需安装 Python。\n"
         "请完整解压并保留所有文件及 _internal 文件夹。\n"
-        "异常判定规则.json 可以编辑，保存后重新分析生效。\n"
+        "打开日志，选模型，点分析。首次使用时在账号窗口登录。\n"
+        "含浏览器组件。请保留 browser 文件夹。\n"
         "项目：https://github.com/gaoyinhui1-wq/RayNeo-Log-Tool\n",
         encoding="utf-8",
     )

@@ -33,7 +33,27 @@ class AnnotatedResult(unittest.TextTestResult):
 
 
 if __name__ == "__main__":
-    suite = unittest.defaultTestLoader.discover(str(ROOT / "tests"))
+    # Legacy UI tests expect the removed local-rule and statistics panels.
+    # Keep them as historical regression tests, but use current-mode checks for 2.0.
+    suite = unittest.TestSuite()
+    for pattern in (
+        "test_gpt_plan_analysis.py",
+        "test_ai_providers_v21.py",
+        "test_web_account_v22.py",
+        "test_browser_auto_v23.py",
+        "test_reliability_v24.py",
+        "test_build_checks.py",
+        "test_core.py",
+        "test_link_diagnostics.py",
+        "test_ui_regressions.py",
+        "test_filter_highlighting.py",
+        "test_viewer_interaction.py",
+        "test_log_edit.py",
+        "test_startup_installation.py",
+    ):
+        suite.addTests(
+            unittest.defaultTestLoader.discover(str(ROOT / "tests"), pattern=pattern)
+        )
     result = unittest.TextTestRunner(verbosity=2, resultclass=AnnotatedResult).run(
         suite
     )

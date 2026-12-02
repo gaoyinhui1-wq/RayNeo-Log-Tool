@@ -11,6 +11,7 @@ from .ingestion import (
     prepare_log_inputs,
     read_text_file,
     text_encoding,
+    stable_text_encoding,
 )
 from .text import _line_offsets, file_revision
 from .large_log import LargeLogIndex, PAGED_FILE_BYTES
@@ -85,7 +86,8 @@ class FileReadThread(QThread):
             elif self.cached_text is not None:
                 text = self.cached_text
             else:
-                text = read_text_file(self.path)
+                encoding = stable_text_encoding(self.path, self.isInterruptionRequested)
+                text = Path(self.path).read_text(encoding=encoding, errors="strict") if encoding else None
             payload = None
             if isinstance(text, str):
                 offsets = _line_offsets(text)

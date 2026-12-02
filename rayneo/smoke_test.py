@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import sys
 import time
 import traceback
 from unittest.mock import patch
@@ -83,14 +84,72 @@ def run_checks():
                 assert window.device_info.get("App版本") == "1.2.3"
                 assert window.device_info.get("RayneoNet SDK") == "v4.5.6"
                 checks.append("file import, preview and device versions")
-                window.reanalyze()
-                wait_for(lambda: not window._busy() and window.file_read_worker is None)
+
+                # Exercise the actual AI job and renderer without using a real account/allowance.
+                class MockGPT:
+                    current = {"access_token": "test"}
+
+                    def infer(self, model, instructions, text, cancelled):
+                        if "本轮只制定检索计划" in instructions:
+                            return json.dumps({"terms": ["ANCS", "reconnect", "RSSI"]})
+                        return json.dumps(
+                            {
+                                "analysis": "ANCS 订阅失败",
+                                "metrics": "样本有限",
+                                "conclusion": "需要进一步排查",
+                                "limitations": "模拟",
+                                "evidence": [
+                                    {"id": "F1:L3", "reason": "ANCS 失败记录"}
+                                ],
+                            }
+                        )
+
+                request = dict(
+                    provider="豆包",
+                    paths=[str(source)],
+                    model="fixture",
+                    question="ANCS 回连",
+                    scope=dict(
+                        mode="全部日志", points=[], start=None, end=None, minutes=10
+                    ),
+                )
+                window.combo_provider.setCurrentText("豆包")
+                assert all(not action.isVisible() for action in window._plan_actions)
+                assert [
+                    window.combo_access.itemText(i)
+                    for i in range(window.combo_access.count())
+                ] == ["账号登录", "API 接口"]
+                checks.append("provider-specific controls")
+                if (
+                    getattr(sys, "frozen", False)
+                    or os.environ.get("RAYNEO_TEST_BROWSER") == "1"
+                ):
+                    # Cancel while the live Chromium process is waiting on a reply,
+                    # then run both rounds on the same UI without reinstalling anything.
+                    window._start_gpt_job("browser_self_test", stall=True, **request)
+                    wait_for(lambda: "等待第 1/2 轮" in window.lbl_status.text())
+                    started = time.monotonic()
+                    window.cancel_tasks()
+                    wait_for(lambda: not window._busy())
+                    assert time.monotonic() - started < 3
+                    assert window.btn_analyze.isEnabled()
+                    assert "取消" in window.lbl_status.text()
+                    checks.append("cancel blocked browser and start again")
+                    window._start_gpt_job("browser_self_test", **request)
+                    wait_for(lambda: not window._busy())
+                    checks.append(
+                        "packaged Chromium two-round analysis and result return"
+                    )
+                else:
+                    from .gpt_job import _analyze
+
+                    window.analysis_done(_analyze(MockGPT(), request, lambda *_: None))
+                    checks.append("AI report (mock)")
                 assert window.has_analyzed and window.incidents
-                assert window.incidents[0]["rule_id"] == "phone_bt"
+                assert window.incidents[0]["line"] == 2
                 assert "ANCS 订阅失败" in window.txt_analysis.toPlainText()
-                assert "配对／回连过程" not in window.txt_analysis.toPlainText()
-                assert window.last_analysis_metadata["process_token"] != os.getpid()
-                checks.append("background diagnosis and concise report")
+                assert "ANCS subscribe failed" in window.txt_analysis.toPlainText()
+                checks.append("AI analysis and verified source evidence")
                 window.search_input.setText("disconnect")
                 window.filter_all()
                 wait_for(
@@ -112,27 +171,9 @@ def run_checks():
                 window.match_clicked(window.match_model.index(0, 2))
                 window.viewer.copy()
                 assert app.clipboard().text() == "disconnect"
-                window.show_connection_timings()
-                timing = window.connection_timings
-                wait_for(lambda: not window._busy() and timing.model.rowCount() == 1)
-                assert timing.model.data(timing.model.index(0, 3)) == "1.150 秒"
-                timing.table.activated.emit(timing.model.index(0, 5))
-                assert window.viewer.current_line_col()[0] == 6
-                checks.append("pairing and reconnect timing with source navigation")
-                sample_pages = window.sample_panels
-                window.results.setCurrentWidget(sample_pages["signal"])
-                wait_for(
-                    lambda: (
-                        not window._busy()
-                        and all(
-                            page.model.rowCount() == 1 for page in sample_pages.values()
-                        )
-                    )
-                )
-                assert sample_pages["signal"].model.rows[0][3][1] == -51
-                assert sample_pages["rate"].model.rows[0][3][3] == "0.01 KB/s"
-                assert sample_pages["mirrored"].model.rows[0][3][5] == "通知已显示"
-                checks.append("RSSI, ChannelRate, and mirrored ANCS pages")
+                window.incident_clicked(window.tbl_incidents.model().index(0, 0))
+                wait_for(lambda: window.viewer.current_line_col()[0] == 3)
+                checks.append("AI evidence source navigation")
                 assert not window.grab().isNull()
                 checks.extend(
                     ["filter hit metadata", "navigation and clipboard", "Qt rendering"]

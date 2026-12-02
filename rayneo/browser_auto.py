@@ -1,0 +1,439 @@
+"""Submit and collect the two turns in the selected provider's visible chat."""
+
+import json
+import os
+import re
+import sys
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+from .web_account import WEB_URLS
+
+DOMAINS = {
+    "GPT": ("chatgpt.com",),
+    "DeepSeek": ("chat.deepseek.com",),
+    "豆包": ("doubao.com",),
+    "千问": ("qianwen.com", "tongyi.aliyun.com"),
+    "Kimi": ("kimi.com", "kimi.ai"),
+    "Gemini": ("gemini.google.com",),
+    "Claude": ("claude.ai",),
+    "Grok": ("grok.com",),
+}
+COMPOSERS = (
+    '[data-testid="chat_input_input"] textarea',
+    '[data-testid="chat_input_input"][contenteditable="true"]',
+    "#prompt-textarea",
+    "#mobile-composer-prompt",
+    'textarea[data-testid*="chat"]',
+    '[contenteditable="true"][role="textbox"]',
+    'div.ProseMirror[contenteditable="true"]',
+    'div.ql-editor[contenteditable="true"]',
+    "textarea",
+    '[contenteditable="true"]',
+)
+SEND = (
+    'button[data-testid="send_button"]',
+    'button[data-testid="send-button"]',
+    'button[data-testid="send-message"]',
+    'button[data-testid="composer-send-button"]',
+    'button[data-testid="chat_input_send_button"]',
+    'button[aria-label="发送"]',
+    'button[aria-label="发送消息"]',
+    'button[aria-label="Send message"]',
+    'button[aria-label="Send"]',
+    'button[title="发送"]',
+    'button[title="Send message"]',
+    '[role="button"][aria-label="发送"]',
+)
+GENERATING = (
+    'button[data-testid="stop-button"]',
+    'button[aria-label="Stop generating"]',
+    'button[aria-label="停止生成"]',
+    'button[title="停止生成"]',
+)
+ASSISTANT_MESSAGES = (
+    '[data-message-author-role="assistant"], [data-role="assistant"], '
+    '[data-testid="assistant-message"], model-response'
+)
+
+
+def bundled_browser_directory():
+    return (
+        Path(sys.executable).parent / "browser"
+        if getattr(sys, "frozen", False)
+        else None
+    )
+
+
+def allowed_url(provider, url):
+    p = urlsplit(url)
+    host = p.hostname or ""
+    return p.scheme == "https" and any(
+        host == d or host.endswith("." + d) for d in DOMAINS[provider]
+    )
+
+
+def profile_path(provider):
+    slug = {
+        "GPT": "gpt",
+        "DeepSeek": "deepseek",
+        "豆包": "doubao",
+        "千问": "qwen",
+        "Kimi": "kimi",
+        "Gemini": "gemini",
+        "Claude": "claude",
+        "Grok": "grok",
+    }[provider]
+    return (
+        Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
+        / "RayNeoLogTool"
+        / "browser_profiles"
+        / slug
+    )
+
+
+def extract_reply(visible_text, marker, stage):
+    """Accept only a complete JSON reply with this round's random boundaries."""
+    start, end = "RAYNEO_BEGIN_" + marker, "RAYNEO_END_" + marker
+    # The input prompt also contains these boundaries, but not a valid JSON
+    # object between them. Never accept the example or a previous turn.
+    for match in reversed(
+        list(
+            re.finditer(
+                re.escape(start) + r"\s*([\s\S]*?)\s*" + re.escape(end), visible_text
+            )
+        )
+    ):
+        if reply := _reply_json(match.group(1), stage):
+            return reply
+    return None
+
+
+def _reply_json(text, stage):
+    candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I)
+    try:
+        obj = json.loads(candidate)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(obj, dict):
+        return None
+    if stage == 1 and not isinstance(obj.get("terms"), list):
+        return None
+    if stage > 1 and not all(
+        isinstance(obj.get(k), str) and obj[k].strip()
+        for k in ("analysis", "conclusion")
+    ):
+        return None
+    return json.dumps(obj, ensure_ascii=False)
+
+
+class BrowserAutoClient:
+    web_ui = True
+    reply_timeout = 180
+    composer_timeout = 90
+    submit_timeout = 12
+
+    def __init__(self, provider, progress=lambda *_: None):
+        self.provider, self.progress = provider, progress
+        self.round = 0
+        self.pw = None
+        self.context = None
+        self.page = None
+
+    def open(self):
+        if self.context is not None:
+            return
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            raise RuntimeError("浏览器组件缺失。请完整解压便携版。") from None
+        bundled = bundled_browser_directory()
+        if bundled is not None and bundled.is_dir():
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(bundled)
+        self.progress(20, f"正在连接 {self.provider}…")
+        self.pw = sync_playwright().start()
+        folder = profile_path(self.provider)
+        folder.mkdir(parents=True, exist_ok=True)
+        preference = folder / "browser.txt"
+        preferred = (
+            preference.read_text(encoding="ascii").strip()
+            if preference.is_file()
+            else ""
+        )
+        channels = list(dict.fromkeys([preferred, "msedge", "chrome", "chromium"]))
+        for channel in channels:
+            if channel not in ("msedge", "chrome", "chromium"):
+                continue
+            try:
+                if (
+                    channel == "chromium"
+                    and not Path(self.pw.chromium.executable_path).is_file()
+                ):
+                    continue
+                self.context = self.pw.chromium.launch_persistent_context(
+                    str(folder / channel),
+                    channel=channel if channel != "chromium" else None,
+                    headless=False,
+                    timeout=15_000,
+                    no_viewport=True,
+                )
+            except Exception:
+                if channel == preferred:
+                    self.close()
+                    raise RuntimeError(
+                        f"{self.provider} 的账号窗口未能启动。关闭已有账号窗口后再试。"
+                    ) from None
+                continue
+            try:
+                preference.write_text(channel, encoding="ascii")
+            except OSError:
+                pass
+            break
+        if self.context is None:
+            self.close()
+            raise RuntimeError("账号窗口未能启动。请完整解压便携版后重试。")
+        self.page = (
+            self.context.pages[0] if self.context.pages else self.context.new_page()
+        )
+        self.page.set_default_timeout(3000)
+        try:
+            self.page.goto(
+                WEB_URLS[self.provider], wait_until="domcontentloaded", timeout=45000
+            )
+        except Exception:
+            self.close()
+            raise RuntimeError(f"暂时连不上 {self.provider}，请检查网络。") from None
+
+    def close(self):
+        if self.context is not None:
+            try:
+                self.context.close()
+            except Exception:
+                pass
+        if self.pw is not None:
+            try:
+                self.pw.stop()
+            except Exception:
+                pass
+        self.context = self.pw = self.page = None
+
+    def check(self, cancelled):
+        if cancelled():
+            raise InterruptedError()
+        if self.page is None or self.page.is_closed():
+            raise RuntimeError("浏览器已关闭，分析未完成。")
+
+    def login(self, cancelled):
+        if cancelled():
+            raise InterruptedError()
+        self.open()
+        self.progress(5, f"登录 {self.provider} 后关闭账号窗口。")
+        while not cancelled():
+            pages = self.context.pages
+            if not pages:
+                return
+            try:
+                pages[0].wait_for_timeout(250)
+            except Exception:
+                if not self.context.pages or all(
+                    p.is_closed() for p in self.context.pages
+                ):
+                    return
+                time.sleep(0.25)
+        raise InterruptedError()
+
+    @staticmethod
+    def one_visible(page, selectors, editable=False):
+        for selector in selectors:
+            found = page.locator(selector)
+            candidates = []
+            for i in range(min(found.count(), 20)):
+                item = found.nth(i)
+                try:
+                    if (
+                        item.is_visible()
+                        and item.is_enabled()
+                        and (not editable or item.is_editable())
+                    ):
+                        candidates.append(item)
+                except Exception:
+                    continue
+            if len(candidates) == 1:
+                return candidates[0]
+        return None
+
+    def composer(self, cancelled):
+        until = time.monotonic() + self.composer_timeout
+        self.progress(22 if self.round == 1 else 70, f"等待 {self.provider} 就绪…")
+        while time.monotonic() < until:
+            self.check(cancelled)
+            if allowed_url(self.provider, self.page.url):
+                if self.challenge():
+                    raise RuntimeError(f"{self.provider} 需要验证。请先完成账号登录。")
+                if self.one_visible(self.page, GENERATING) is None:
+                    item = self.one_visible(self.page, COMPOSERS, True)
+                    if item is not None:
+                        return item
+            time.sleep(0.4)
+        raise RuntimeError(
+            f"{self.provider} 的聊天输入框未就绪。请检查登录或当前模型。"
+        )
+
+    def challenge(self):
+        for selector in (
+            'iframe[src*="captcha"]',
+            'iframe[src*="recaptcha"]',
+            'iframe[src*="hcaptcha"]',
+            '[id="captcha_container"]',
+        ):
+            items = self.page.locator(selector)
+            for i in range(min(items.count(), 10)):
+                if items.nth(i).is_visible():
+                    return True
+        return False
+
+    def infer(self, model, instructions, text, cancelled=lambda: False):
+        if cancelled():
+            raise InterruptedError()
+        self.round += 1
+        self.open()
+        self.check(cancelled)
+        marker = uuid.uuid4().hex
+        prompt = (
+            instructions
+            + "\n\n以下是本轮分析材料：\n"
+            + text
+            + (
+                "\n\n请直接输出本轮完整 JSON，首行单独写 RAYNEO_BEGIN_"
+                + marker
+                + "，末行单独写 RAYNEO_END_"
+                + marker
+                + "。两个标记之间只写一个 JSON 对象；不要复述问题。"
+            )
+        )
+        composer = self.composer(cancelled)
+        self.check(cancelled)
+        if not allowed_url(self.provider, self.page.url):
+            raise RuntimeError("网页已跳转，不发送日志。")
+        # Use normal UI actions; verify the entire prompt before sending.
+        try:
+            existing = composer.evaluate(
+                "(e) => e.value !== undefined ? e.value : e.innerText"
+            )
+            if existing and existing.strip():
+                raise RuntimeError("输入框中已有草稿，请在浏览器清空草稿后重新分析。")
+            previous_assistant_count = self.page.locator(ASSISTANT_MESSAGES).count()
+            composer.fill(prompt)
+            actual = composer.evaluate(
+                "(e) => e.value !== undefined ? e.value : e.innerText"
+            )
+        except RuntimeError:
+            raise
+        except Exception:
+            raise RuntimeError(
+                f"无法填写 {self.provider} 的输入框。可以缩小日志范围后重试。"
+            ) from None
+
+        def normalized(s):
+            return s.replace("\r\n", "\n").replace("\u00a0", " ").rstrip("\n")
+
+        if not isinstance(actual, str) or normalized(actual) != normalized(prompt):
+            raise RuntimeError("网页截断或改写了分析材料，未发送；请缩小分析范围。")
+        self.check(cancelled)
+        if not allowed_url(self.provider, self.page.url) or self.challenge():
+            raise RuntimeError("网页跳转或要求验证，未发送。")
+        send = self.one_visible(self.page, SEND)
+        try:
+            if send is not None:
+                send.click()
+            else:
+                composer.press("Enter")
+        except Exception:
+            raise RuntimeError(
+                "网页提交状态不明确，未重试，请在浏览器中确认。"
+            ) from None
+        # A disabled button or Enter configured as a newline must not cause
+        # minutes of silent waiting or a second accidental submission.
+        submit_deadline = time.monotonic() + self.submit_timeout
+        while time.monotonic() < submit_deadline:
+            self.check(cancelled)
+            if not allowed_url(self.provider, self.page.url):
+                raise RuntimeError("网页已跳转，停止分析。")
+            try:
+                current = composer.evaluate(
+                    "(e) => e.value !== undefined ? e.value : e.innerText", timeout=1000
+                )
+                if not current.strip():
+                    break
+            except Exception:
+                # A replaced composer can follow a successful submission, but
+                # is not proof that the message went through.
+                replacement = self.one_visible(self.page, COMPOSERS, True)
+                if replacement is not None:
+                    composer = replacement
+            time.sleep(0.25)
+        else:
+            raise RuntimeError(
+                "网页输入框未清空，发送未确认。请检查浏览器中的发送按钮或额度限制；不会重复发送。"
+            )
+        self.progress(
+            24 if self.round == 1 else 78,
+            f"{self.provider} · 等待第 {self.round}/2 轮回复…",
+        )
+        deadline = time.monotonic() + self.reply_timeout
+        last = None
+        stable = 0
+        while time.monotonic() < deadline:
+            self.check(cancelled)
+            if not allowed_url(self.provider, self.page.url):
+                raise RuntimeError("网页已离开官方聊天站点，停止分析。")
+            if self.challenge():
+                raise RuntimeError(f"{self.provider} 需要验证。请先完成账号登录。")
+            # Locate only the unique end marker in visible chat content, then
+            # read the smallest visible ancestor containing both markers.
+            # Do not enumerate chat history, storage, cookies or hidden data.
+            reply = None
+            try:
+                matches = self.page.get_by_text("RAYNEO_END_" + marker, exact=False)
+                for i in reversed(range(min(matches.count(), 20))):
+                    node = matches.nth(i)
+                    if not node.is_visible():
+                        continue
+                    fragment = node.evaluate(
+                        """(el, mark) => {
+                      for(let i=0;el && i<9;i++,el=el.parentElement) {
+                        const t=el.innerText || '';
+                        if(t.includes('RAYNEO_BEGIN_'+mark) && t.includes('RAYNEO_END_'+mark)) return t;
+                      } return '';
+                    }""",
+                        marker,
+                        timeout=3000,
+                    )
+                    reply = extract_reply(fragment, marker, self.round)
+                    if reply:
+                        break
+                if reply is None:
+                    messages = self.page.locator(ASSISTANT_MESSAGES)
+                    if (
+                        messages.count() > previous_assistant_count
+                        and messages.last.is_visible()
+                    ):
+                        reply = _reply_json(
+                            messages.last.inner_text(timeout=1200), self.round
+                        )
+            except Exception:
+                time.sleep(0.6)
+                continue
+            if reply and self.one_visible(self.page, GENERATING) is None:
+                stable = stable + 1 if reply == last else 1
+                last = reply
+                if stable >= 3:
+                    return reply
+            else:
+                stable = 0
+                last = None
+            time.sleep(0.8)
+        raise RuntimeError(
+            f"{self.provider} 第 {self.round}/2 轮未返回完整回复。可检查账号状态后重新分析。"
+        )

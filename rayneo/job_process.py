@@ -30,8 +30,9 @@ def decode(value):
 
 
 class JobSession:
-    def __init__(self):
+    def __init__(self, process_tree=False):
         self.process = None
+        self.process_tree = process_tree
         self._serial = threading.Lock()
         self._state = threading.Lock()
         self._cancelled = False
@@ -49,7 +50,11 @@ class JobSession:
     @staticmethod
     def _dispose(process, transport):
         if process is not None or transport is not None:
-            if process is not None and process.poll() is None:
+            tree = getattr(process, "_rayneo_tree", None)
+            if tree is not None:
+                process._rayneo_tree = None
+                tree.close()
+            elif process is not None and process.poll() is None:
                 try:
                     process.kill()
                 except OSError:
@@ -88,6 +93,9 @@ class JobSession:
         kwargs = (
             {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         )
+        if self.process_tree and os.name != "nt":
+            kwargs["start_new_session"] = True
+        process = None
         try:
             process = subprocess.Popen(
                 command,
@@ -96,10 +104,12 @@ class JobSession:
                 stderr=subprocess.DEVNULL,
                 **kwargs,
             )
+            if self.process_tree:
+                from .process_tree import ProcessTree
+
+                process._rayneo_tree = ProcessTree(process)
         except Exception:
-            sender.close()
-            receiver.close()
-            folder.cleanup()
+            self._dispose(process, (folder, sender, receiver))
             raise
         transport = folder, sender, receiver
         with self._state:
@@ -365,6 +375,19 @@ def serve(directory):
                 from .log_scan import read_versions
 
                 send("result", data={"device_info": read_versions(request["paths"])})
+            elif operation == "ai":
+                from .gpt_job import execute_ai
+
+                def ai_progress(value, message):
+                    send("progress", value=value, message=message)
+
+                try:
+                    result = execute_ai(request, ai_progress)
+                except InterruptedError:
+                    result = {"cancelled": True}
+                except Exception as exc:
+                    result = {"error": str(exc)[:500]}
+                send("result", data=result)
             elif operation == "log_tables":
                 from .log_tables import read_log_tables
 

@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .ingestion import text_encoding
+from .ingestion import stable_text_encoding
 from .text import file_revision
 
 
@@ -99,18 +99,21 @@ def save_log_edit(path, destination, revision, start, expected, replacement):
     source, target = Path(path), Path(destination)
     if file_revision(source) != revision:
         raise ValueError("日志已被其他程序修改，请重新打开后编辑")
-    encoding = text_encoding(source)
+    encoding = stable_text_encoding(source)
     if encoding is None:
         raise ValueError("此文件包含二进制数据，无法作为文本保存")
     with source.open("rb") as stream:
-        bom = stream.read(3)
+        bom = stream.read(4)
     output_encoding = encoding
-    if encoding == "utf-16":
+    if encoding == "utf-32":
+        output_encoding = "utf-32-le" if bom.startswith(b"\xff\xfe") else "utf-32-be"
+        bom = bom[:4]
+    elif encoding == "utf-16":
         output_encoding = "utf-16-le" if bom.startswith(b"\xff\xfe") else "utf-16-be"
         bom = bom[:2]
     elif encoding == "utf-8-sig":
         output_encoding = "utf-8"
-        bom = b"\xef\xbb\xbf" if bom == b"\xef\xbb\xbf" else b""
+        bom = b"\xef\xbb\xbf" if bom.startswith(b"\xef\xbb\xbf") else b""
     else:
         bom = b""
 
@@ -118,16 +121,9 @@ def save_log_edit(path, destination, revision, start, expected, replacement):
     try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(bom)
-        try:
-            with source.open(encoding=encoding, newline="") as src:
-                with open(temporary, "a", encoding=output_encoding, newline="") as out:
-                    _write_splice(src, out, start, expected, replacement)
-        except UnicodeDecodeError:
-            if encoding != "utf-8-sig" or bom:
-                raise
-            with source.open(encoding="gb18030", newline="") as src:
-                with open(temporary, "w", encoding="gb18030", newline="") as out:
-                    _write_splice(src, out, start, expected, replacement)
+        with source.open(encoding=encoding, newline="") as src:
+            with open(temporary, "a", encoding=output_encoding, newline="") as out:
+                _write_splice(src, out, start, expected, replacement)
         if file_revision(source) != revision:
             raise ValueError("日志在保存期间被修改，请重新打开后编辑")
         if target == source:

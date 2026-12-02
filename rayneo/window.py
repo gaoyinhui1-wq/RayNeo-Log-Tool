@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QSplitter,
     QFrame,
     QLineEdit,
+    QInputDialog,
     QMessageBox,
     QDateEdit,
     QTimeEdit,
@@ -45,17 +46,14 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import QAbstractTableModel, QModelIndex
 from PyQt6.QtGui import QBrush
-from . import rules as rule_config
 from .dialogs import InputDialog
 from .background import DecryptExportThread, FileReadThread, PreviewOpenThread
-from .rules import open_rules_file
 from .search import MatchResultModel
 from .matching import SearchSpec
 from .filter_results import DiskMatchRows
 from .filter_history import FilterHistoryButton
 from .notes import NotesDock
-from .panels import ConnectionTimingPanel, DeviceInfoPanel, SearchDock
-from .sample_panels import BluetoothSamplePanel, SAMPLE_LABELS
+from .panels import DeviceInfoPanel, SearchDock
 from .large_log import PAGE_LINES
 from .result_delegate import MatchHighlightDelegate
 from .viewer import VirtualLogViewer, VSCodeReportHighlighter
@@ -126,6 +124,12 @@ class AppWindow(QMainWindow):
         self._version_session = JobSession()
         self.last_analysis_metadata = {}
         self.worker = None
+        self._gpt_client = None
+        self._provider_store = None
+        self._gpt_models = []
+        self._gpt_model = None
+        self._gpt_last_question = ""
+        self._resume_plan = None
         self.search_worker = None
         self.find_worker = None
         self._find_generation = 0
@@ -154,6 +158,10 @@ class AppWindow(QMainWindow):
         self.ui_font = QFont("Segoe UI", 9)
         self.code_font = QFont("Consolas", 9)
         self.build_ui()
+        saved_provider = self.settings.value("ai/provider", "GPT", type=str)
+        if self.combo_provider.findText(saved_provider) != -1:
+            self.combo_provider.setCurrentText(saved_provider)
+        self._select_provider_default(self.combo_provider.currentText())
         self._task_ui_timer = QTimer(self)
         self._task_ui_timer.setInterval(150)
         self._task_ui_timer.timeout.connect(self._refresh_cancel_state)
@@ -217,10 +225,22 @@ class AppWindow(QMainWindow):
         self.action(
             m_tool, "本地解密 / 解压...", "Ctrl+Shift+D", self.open_decrypt_dialog
         )
-        self.action(m_tool, "编辑异常判定规则...", None, self.open_rule_editor)
+        self.action(m_tool, "AI 模型设置", None, self.ai_settings)
+        self._plan_actions = (
+            self.action(m_tool, "GPT 登录／切换账号", None, self.gpt_login),
+            self.action(m_tool, "GPT 退出登录", None, self.gpt_logout),
+            self.action(m_tool, "GPT 会员额度管理", None, self.gpt_usage),
+        )
+        self.action(m_tool, "继续分析／追问", None, self.gpt_followup)
         self.action_analyze = self.action(m_tool, "开始分析", "F5", self.reanalyze)
         self.action(m_tool, "配对／回连耗时", None, self.show_connection_timings)
+        self.action(m_tool, "信号强度", None, self.show_ai_rssi)
+        self.action(m_tool, "上镜消息", None, self.show_ai_notification)
+        self.action(m_tool, "蓝牙速率", None, self.show_ai_speed)
         self.action(m_tool, "复制分析报告", None, self.copy_analysis)
+        self.action(m_tool, "复制异常原始日志", None, self.copy_ai_sources)
+        self.action(m_tool, "复制开发反馈", None, self.copy_ai_feedback)
+        self.action(m_tool, "证据时间线图片", None, self.show_ai_timeline)
 
         base = QWidget(self)
         self.setCentralWidget(base)
@@ -252,7 +272,7 @@ class AppWindow(QMainWindow):
             "选择本地文件、压缩包或整个文件夹（Ctrl+O）",
         )
         self.btn_open.setObjectName("OpenButton")
-        self.btn_analyze = add_btn("分析", self.reanalyze, "F5 启动异常分析")
+        self.btn_analyze = add_btn("开始分析", self.reanalyze, "F5 启动 AI 分析")
         self.btn_analyze.setObjectName("AnalyzeButton")
         self.btn_cancel = add_btn("取消", self.cancel_tasks, "取消当前后台任务")
         self.btn_cancel.setEnabled(False)
@@ -307,17 +327,41 @@ class AppWindow(QMainWindow):
         )
         self.combo_mode.currentIndexChanged.connect(self.update_time_widgets)
         scope_row.addWidget(self.combo_mode)
-        self.btn_rules = QPushButton("编辑异常规则")
+        from .ai_providers import PROVIDERS
+
+        self.combo_provider = QComboBox()
+        self.combo_provider.addItems(list(PROVIDERS))
+        self.combo_provider.setToolTip("选择用于分析的模型")
+        self.combo_provider.currentTextChanged.connect(self._select_provider_default)
+        scope_row.addWidget(self.combo_provider)
+        self.combo_access = QComboBox()
+        self.combo_access.currentIndexChanged.connect(self._provider_changed)
+        scope_row.addWidget(self.combo_access)
+        self.btn_rules = QPushButton()
         self.btn_rules.setObjectName("RulesButton")
-        self.btn_rules.clicked.connect(self.open_rule_editor)
+        self.btn_rules.clicked.connect(self.ai_settings)
         scope_row.addWidget(self.btn_rules)
         self.chk_auto_analyze = QCheckBox("导入后自动分析")
-        self.chk_auto_analyze.setChecked(True)
-        scope_row.addWidget(self.chk_auto_analyze)
+        self.chk_auto_analyze.setChecked(False)
+        self.chk_auto_analyze.hide()
         self.chk_float_results = QCheckBox("筛选结果自动悬浮")
         scope_row.addWidget(self.chk_float_results)
         scope_row.addStretch(1)
         tool_col.addLayout(scope_row)
+        metric_row = QHBoxLayout()
+        metric_row.setSpacing(5)
+        for name, fn in (
+            ("配对耗时", self.show_ai_pair),
+            ("回连耗时", self.show_ai_reconnect),
+            ("信号强度", self.show_ai_rssi),
+            ("上镜消息", self.show_ai_notification),
+            ("蓝牙速率", self.show_ai_speed),
+        ):
+            button = QPushButton(name)
+            button.clicked.connect(fn)
+            metric_row.addWidget(button)
+        metric_row.addStretch(1)
+        tool_col.addLayout(metric_row)
         self.lbl_status = QLabel("准备就绪")
         self.lbl_status.setObjectName("StatusHint")
         self.lbl_status.setMaximumWidth(180)
@@ -599,18 +643,8 @@ class AppWindow(QMainWindow):
         match_layout.addWidget(self.tbl_matches)
         match_layout.addWidget(self.match_scroll)
         self.results.addTab(match_page, "筛选结果 (0)")
-        self.connection_timings = ConnectionTimingPanel(self.results)
-        self.connection_timings.scan_requested.connect(self.start_log_tables)
-        self.connection_timings.jump_requested.connect(self.goto)
-        self.results.addTab(self.connection_timings, "配对／回连耗时")
-        self.sample_panels = {}
-        for kind, label in SAMPLE_LABELS.items():
-            panel = BluetoothSamplePanel(kind, self.results)
-            panel.scan_requested.connect(self.start_log_tables)
-            panel.jump_requested.connect(self.goto)
-            self.results.addTab(panel, label)
-            self.sample_panels[kind] = panel
-        self._log_data_pages = (self.connection_timings, *self.sample_panels.values())
+        self._log_data_pages = ()
+        self._gpt_last_question = ""
         navigation = QWidget()
         match_navigation = QHBoxLayout(navigation)
         match_navigation.setContentsMargins(1, 0, 3, 0)
@@ -819,6 +853,7 @@ class AppWindow(QMainWindow):
         if self.file_read_worker is not None:
             self.file_read_worker.requestInterruption()
         self.prepared_payload = None
+        self._gpt_last_question = ""
         if result.get("tempdir"):
             self._temp_dirs.add(result["tempdir"])
         self._import_notes = list(result.get("notes", []))
@@ -861,11 +896,13 @@ class AppWindow(QMainWindow):
             self.list_files.item(row).setToolTip(path)
         self.has_analyzed = False
         self._full_report = ""
+        self._ai_feedback = self._ai_sources = ""
         self._report_file = None
         self._report_truncated = False
-        self.btn_analyze.setToolTip("F5 启动异常分析")
+        self.btn_analyze.setToolTip("F5 启动 AI 分析")
         self.btn_analyze.setEnabled(True)
         self.action_analyze.setText("开始分析")
+        self.btn_analyze.defaultAction().setText("开始分析")
         self.action_analyze.setEnabled(True)
         self.list_files.blockSignals(False)
         self.tabs.blockSignals(False)
@@ -967,11 +1004,8 @@ class AppWindow(QMainWindow):
             self.select_file_by_path(visible_paths[0])
 
     def _auto_analyze_after_import(self):
-        if self.last_open_paths and self._files_are_prepared and not self._closing:
-            if self.chk_auto_analyze.isChecked():
-                self.reanalyze()
-            else:
-                self.start_log_tables()
+        # Import never spends AI allowance or invokes legacy business rules.
+        return
 
     def _refresh_cancel_state(self):
         running = any(
@@ -1274,6 +1308,7 @@ class AppWindow(QMainWindow):
         self.find_offset = 0
         self.has_analyzed = False
         self._full_report = ""
+        self._ai_feedback = self._ai_sources = ""
         self._report_file = None
         self._report_truncated = False
         self.txt_analysis.setPlainText("日志已保存。按 F5 重新分析。")
@@ -1330,9 +1365,100 @@ class AppWindow(QMainWindow):
         )
 
     def show_connection_timings(self):
-        self.results.show()
-        self.results.setCurrentWidget(self.connection_timings)
-        self._update_log_data_pane_size()
+        self.start_analysis(
+            self.file_list_data,
+            True,
+            question="分析配对／回连耗时，按样本列出起止事件、时间戳、耗时和原始证据。",
+        )
+
+    def show_ai_pair(self):
+        self.start_analysis(
+            self.file_list_data,
+            True,
+            question="分析蓝牙配对耗时。逐次列出开始、BLE 建链、鉴权、SPP/RNLink 就绪的时间、阶段耗时、总耗时、失败样本及原始行号；区分配对与回连。",
+        )
+
+    def show_ai_reconnect(self):
+        self.start_analysis(
+            self.file_list_data,
+            True,
+            question="分析蓝牙回连耗时。按次列出断开、回连触发、扫描、BLE 建链、鉴权、SPP/RNLink 就绪时间及各阶段耗时；失败和未完成单列。",
+        )
+
+    def show_ai_rssi(self):
+        self.start_analysis(
+            self.file_list_data,
+            True,
+            question="分析蓝牙 RSSI 信号强度，列出时间、设备、方向、dBm、样本范围、波动和断连的关系；不要混淆不同设备或无单位字段。",
+        )
+
+    def show_ai_notification(self):
+        self.start_analysis(
+            self.file_list_data,
+            True,
+            question="分析上镜消息：按消息 ID 或可验证关联逐条追踪手机通知、ANCS/ANCC、眼镜接收、展示；列出耗时、失败、漏上镜和原始证据，不能将接收当作显示成功。",
+        )
+
+    def show_ai_speed(self):
+        self.start_analysis(
+            self.file_list_data,
+            True,
+            question="分析蓝牙传输速率，区分链路、方向、字节数、时长和单位，列出原始证据、有效样本和异常波动。",
+        )
+
+    def _select_provider_default(self, name):
+        self.combo_access.blockSignals(True)
+        self.combo_access.clear()
+        self.combo_access.addItem("账号登录", "auto")
+        if name == "GPT":
+            self.combo_access.addItem("套餐授权", "plan")
+        else:
+            self.combo_access.addItem("API 接口", "api")
+        self.combo_access.blockSignals(False)
+        for action in self._plan_actions:
+            action.setVisible(name == "GPT")
+        self.settings.setValue("ai/provider", name)
+        self._provider_changed()
+
+    def _provider_changed(self, *_):
+        name = self.combo_provider.currentText()
+        mode = self.combo_access.currentData()
+        label = {"auto": f"登录{name}", "plan": "授权与模型", "api": "接口设置"}.get(
+            mode, "登录"
+        )
+        self.btn_rules.setText(label)
+        self.btn_rules.setToolTip(label)
+        if not self._analysis_pending:
+            self.lbl_status.setText("准备就绪")
+
+    def _get_provider_store(self):
+        if self._provider_store is None:
+            from .ai_providers import ProviderStore
+
+            self._provider_store = ProviderStore()
+        return self._provider_store
+
+    def ai_settings(self):
+        if self._busy():
+            return
+        name = self.combo_provider.currentText()
+        mode = self.combo_access.currentData()
+        if mode == "auto":
+            self.lbl_status.setText(name + " 登录窗口打开中…")
+            self._start_gpt_job("browser_login", provider=name)
+            return
+        if name == "GPT":
+            if self._gpt_model:
+                self.gpt_model_select()
+            else:
+                self.gpt_login()
+            return
+        try:
+            from .provider_dialog import ProviderDialog
+
+            ProviderDialog(self, name, self._get_provider_store()).exec()
+        except Exception as exc:
+            QMessageBox.warning(self, "AI 设置", str(exc))
 
     def _update_log_data_pane_size(self, *_):
         if self.vsplit.indexOf(self.results) < 0 or self.results.isHidden():
@@ -1354,108 +1480,270 @@ class AppWindow(QMainWindow):
 
     def _reset_log_data_pages(self, has_logs):
         self._log_tables_current = False
-        for panel in self._log_data_pages:
-            panel.reset(has_logs)
-
-    def _set_log_tables_loading(self):
-        for panel in self._log_data_pages:
-            panel.scan.setEnabled(False)
-            panel.message("正在扫描日志…")
-
-    def start_log_tables(self):
-        if self._busy():
-            self.statusBar().showMessage("当前打开或分析任务尚未结束")
-            return
-        paths = [
-            path for path in self.file_list_data if path not in self._auxiliary_paths
-        ]
-        if not paths:
-            for panel in self._log_data_pages:
-                panel.message("当前没有可读取的文本日志")
-            return
-        from .job_process import AnalysisProcess
-
-        self._set_log_tables_loading()
-        self.progress.show()
-        self.analysis_progress(0, "正在读取配对、蓝牙和通知记录…")
-        self.worker = AnalysisProcess(
-            self._analysis_session, {"operation": "log_tables", "paths": paths}
-        )
-        self.worker.progress.connect(self.analysis_progress)
-        self.worker.finished.connect(self._log_data_job_done)
-        self._analysis_pending = True
-        self.btn_cancel.setEnabled(True)
-        self.worker.start()
 
     def _show_log_tables(self, data):
-        if data.get("tables") is not None:
-            tables = data["tables"]
-            self._log_tables_current = True
-            self.connection_timings.show_result(tables["timings"])
-            for panel in self.sample_panels.values():
-                panel.show_result(tables["samples"])
-        elif data.get("error") or data.get("cancelled"):
-            for panel in self._log_data_pages:
-                panel.show_result(data)
+        # All performance and event interpretation comes from the selected model.
+        return
 
-    def _log_data_job_done(self, data):
-        self._analysis_pending = False
-        self._refresh_cancel_state()
-        self.progress.hide()
-        self._show_log_tables(data)
-        current = self.results.currentWidget()
-        status = (
-            current.status.text()
-            if current in self._log_data_pages
-            else "日志页签已更新"
+    def _get_gpt_client(self):
+        if self._gpt_client is None:
+            from .chatgpt_plan import PlanClient
+
+            self._gpt_client = PlanClient()
+        return self._gpt_client
+
+    def _start_gpt_job(self, operation, **request):
+        from .gpt_job import AIProcess
+
+        self._analysis_pending = True
+        self.progress.setValue(0)
+        self.progress.show()
+        for widget in (
+            self.btn_open,
+            self.btn_analyze,
+            self.action_analyze,
+            self.btn_rules,
+            self.combo_provider,
+            self.combo_access,
+        ):
+            widget.setEnabled(False)
+        self.btn_cancel.setEnabled(True)
+        request.setdefault("provider", self.combo_provider.currentText())
+        self.worker = AIProcess(operation, **request)
+        self.worker.progress.connect(self.analysis_progress)
+        self.worker.finished.connect(
+            self.analysis_done
+            if operation in ("analyze", "browser_auto", "browser_self_test")
+            else self._gpt_account_done
         )
-        self.lbl_status.setText(status)
-        self.statusBar().showMessage(status)
+        self.worker.start()
 
-    def start_analysis(self, paths, is_file_list, prepared=None):
+    def gpt_login(self):
+        if self._busy():
+            return
+        try:
+            client = self._get_gpt_client()
+            ids = list(client.accounts)
+            labels = [
+                f"{client.accounts[i].get('email', 'ChatGPT')} · {i[-8:]}" for i in ids
+            ]
+            labels.append("添加其他 ChatGPT 账号")
+            choice, ok = QInputDialog.getItem(
+                self,
+                "Continue with ChatGPT",
+                "选择账号；授权时允许使用套餐，并在 ChatGPT 用量设置中关闭额外积分。",
+                labels,
+                editable=False,
+            )
+            if not ok:
+                return
+            idx = labels.index(choice)
+            self.lbl_status.setText("等待浏览器授权…")
+            self._start_gpt_job(
+                "login", provider="GPT", client_id=ids[idx] if idx < len(ids) else None
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "GPT 登录", str(exc))
+
+    def gpt_model_select(self):
+        if self._busy():
+            return
+        try:
+            if not self._get_gpt_client().current.get("access_token"):
+                self.gpt_login()
+                return
+            self._start_gpt_job("models", provider="GPT")
+        except Exception as exc:
+            QMessageBox.warning(self, "GPT 模型", str(exc))
+
+    def gpt_logout(self):
+        if self._busy():
+            return
+        try:
+            if self._get_gpt_client().current:
+                self._start_gpt_job("logout", provider="GPT")
+        except Exception as exc:
+            QMessageBox.warning(self, "GPT 退出", str(exc))
+
+    def gpt_usage(self):
+        import webbrowser
+
+        webbrowser.open("https://chatgpt.com/#settings/Usage")
+
+    def _gpt_account_done(self, data):
+        self._analysis_pending = False
+        self._gpt_client = None
+        resume, self._resume_plan = self._resume_plan, None
+        self.progress.hide()
+        self.btn_open.setEnabled(True)
+        self.btn_analyze.setEnabled(True)
+        self.action_analyze.setEnabled(True)
+        self.btn_rules.setEnabled(True)
+        self.combo_provider.setEnabled(True)
+        self.combo_access.setEnabled(True)
+        self.btn_cancel.setEnabled(False)
+        if self._closing:
+            return
+        if data.get("cancelled"):
+            self.lbl_status.setText("已取消账号任务")
+            return
+        if data.get("web_login_closed"):
+            self.lbl_status.setText(
+                f"{self.combo_provider.currentText()} 登录窗口已关闭"
+            )
+            return
+        if data.get("error"):
+            if getattr(self.worker, "operation", None) == "browser_login":
+                self.lbl_status.setText("网页登录窗口打开失败")
+                QMessageBox.warning(self, "网页登录", data["error"])
+                return
+            self._gpt_models = []
+            self._gpt_model = None
+            self.lbl_status.setText("GPT 授权或连接失败")
+            QMessageBox.warning(self, "GPT", data["error"])
+            return
+        if "logout" in data:
+            self._gpt_models = []
+            self._gpt_model = None
+            self._provider_changed(self.combo_provider.currentText())
+            self.lbl_status.setText("GPT 已退出")
+            if not data["logout"]:
+                QMessageBox.warning(
+                    self,
+                    "GPT 已退出",
+                    "本机凭据已清除，远端撤销未确认，请在 ChatGPT 设置中断开此应用。",
+                )
+            return
+        self._gpt_models = data.get("models", [])
+        self._gpt_model = None
+        if not self._gpt_models:
+            QMessageBox.warning(self, "GPT", "当前账号未返回可用模型。")
+            return
+        labels = [f"{name} ({slug})" for slug, name in self._gpt_models]
+        choice, ok = QInputDialog.getItem(
+            self,
+            "GPT 模型",
+            "选择本账号可用模型（轻量／快速模型通常更节省额度）",
+            labels,
+            editable=False,
+        )
+        if ok:
+            self._gpt_model = self._gpt_models[labels.index(choice)][0]
+            self._provider_changed(self.combo_provider.currentText())
+            self.lbl_status.setText("GPT 已连接 · " + self._gpt_model)
+            self.btn_rules.setToolTip(data.get("email", "") + " · " + self._gpt_model)
+            if resume is not None:
+                QTimer.singleShot(
+                    40,
+                    lambda: (
+                        self.start_analysis(self.file_list_data, True, question=resume)
+                        if not self._closing
+                        else None
+                    ),
+                )
+
+    def gpt_followup(self):
+        self.start_analysis(
+            self.file_list_data,
+            True,
+            question=(self._gpt_last_question + "\n补充问题：")
+            if self._gpt_last_question
+            else "",
+        )
+
+    def start_analysis(self, paths, is_file_list, prepared=None, question=None):
         if self._busy():
             self.statusBar().showMessage("当前打开/分析任务尚未结束")
             return
+        paths = [p for p in self.file_list_data if p not in self._auxiliary_paths]
+        if not paths:
+            QMessageBox.information(self, "AI 分析", "请先打开日志。")
+            return
+        provider = self.combo_provider.currentText()
+        access = self.combo_access.currentData()
+        api_options = {}
+        try:
+            if access == "auto":
+                model = "账号所选模型"
+            elif access == "plan":
+                client = self._get_gpt_client()
+                if not client.current.get("access_token") or not self._gpt_model:
+                    self._resume_plan = question or ""
+                    self.gpt_login() if not client.current.get(
+                        "access_token"
+                    ) else self.gpt_model_select()
+                    if not self._analysis_pending:
+                        self._resume_plan = None
+                    return
+                model = self._gpt_model
+            else:
+                from .ai_providers import APIClient
+
+                config = self._get_provider_store().get(provider)
+                if not config.get("key") or not config.get("model"):
+                    self.ai_settings()
+                    return
+                APIClient(provider, config)
+                model = config["model"]
+                api_options = {key: config[key] for key in ("base", "model", "direct")}
+        except (OSError, RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, "AI 分析", str(exc))
+            return
+        mode = self.combo_mode.currentText()
         start = end = None
-        if self.combo_mode.currentText() == "按测试周期分析":
+        if mode == "按测试周期分析":
             start = self.period_start.dateTime().toPyDateTime()
             end = self.period_end.dateTime().toPyDateTime()
             if start >= end:
                 QMessageBox.warning(self, "时间范围错误", "结束时间必须晚于开始时间")
                 return
+        points = self.issue_times() or []
+        if mode == "多时间点分析" and not points:
+            QMessageBox.warning(self, "时间范围错误", "请添加至少一个时间点")
+            return
         try:
-            window = max(1, min(180, int(self.input_window.text())))
+            minutes = max(1, min(180, int(self.input_window.text())))
         except ValueError:
-            window = 10
-        if not self._log_tables_current:
-            self._set_log_tables_loading()
-        self.lbl_status.setText("分析中...")
-        self.progress.setValue(0)
-        self.progress.show()
-        self.btn_open.setEnabled(False)
-        self.btn_analyze.setEnabled(False)
-        self.action_analyze.setEnabled(False)
-        from .job_process import AnalysisProcess
-
-        request = dict(
-            operation="diagnose",
-            paths=self.file_list_data or paths,
-            auxiliary_paths=list(self._auxiliary_paths),
-            issue_times=self.issue_times(),
-            window_minutes=window,
-            analysis_mode=self.combo_mode.currentText(),
-            range_start=start,
-            range_end=end,
-            device_info=self.device_info,
-            refresh_tables=not self._log_tables_current,
-            rules_path=str(rule_config.RULES_PATH),
+            minutes = 10
+        default = (
+            question
+            if question is not None
+            else ("分析通知上镜链路及异常" if mode == "通知异常" else "")
         )
-        self.worker = AnalysisProcess(self._analysis_session, request)
-        self.worker.progress.connect(self.analysis_progress)
-        self.worker.finished.connect(self.analysis_done)
-        self._analysis_pending = True
-        self.btn_cancel.setEnabled(True)
-        self.worker.start()
+        question, ok = QInputDialog.getMultiLineText(
+            self,
+            provider + " 日志分析",
+            f"描述问题或指标（留空为综合分析）。提交后，相关日志片段将发送至 {provider}。",
+            default,
+        )
+        if not ok:
+            return
+        question = (
+            question.strip() or "综合分析异常、配对、回连、上镜消息、RSSI 与蓝牙速率。"
+        )
+        if (
+            access == "api"
+            and QMessageBox.question(
+                self,
+                "确认调用",
+                f"本次将使用 {provider} / {model} 官方 API，可能产生费用。是否继续？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        self._gpt_last_question = question
+        self.lbl_status.setText(provider + " 分析中…")
+        self._start_gpt_job(
+            "browser_auto" if access == "auto" else "analyze",
+            provider=provider,
+            model=model,
+            paths=paths,
+            question=question,
+            scope=dict(mode=mode, points=points, start=start, end=end, minutes=minutes),
+            api_options=api_options,
+        )
 
     def _report_preview(self):
         text = getattr(self, "_full_report", "")
@@ -1472,7 +1760,12 @@ class AppWindow(QMainWindow):
 
     def analysis_done(self, data):
         self._analysis_pending = False
+        if self._closing:
+            return
         self.btn_cancel.setEnabled(False)
+        self.btn_rules.setEnabled(True)
+        self.combo_provider.setEnabled(True)
+        self.combo_access.setEnabled(True)
         self.progress.hide()
         self.btn_open.setEnabled(True)
         self.btn_analyze.setEnabled(True)
@@ -1481,18 +1774,23 @@ class AppWindow(QMainWindow):
             if not self._log_tables_current:
                 self._show_log_tables(data)
             self.lbl_status.setText("已取消分析")
+            self.statusBar().showMessage("已停止，可以重新分析")
             return
         if data.get("error"):
             if not self._log_tables_current:
                 self._show_log_tables(data)
-            self.lbl_status.setText("分析失败")
-            QMessageBox.warning(self, "分析失败", str(data["error"]))
+            message = str(data["error"])
+            self.lbl_status.setText("分析未完成")
+            self.lbl_status.setToolTip(message)
+            self.statusBar().showMessage(message)
+            if not self.has_analyzed:
+                self.txt_analysis.setPlainText(message)
             return
         # Avoid destroying/reconstructing the editor until the worker is finished.
         if data.get("preprocess_dir"):
             self._temp_dirs.add(data["preprocess_dir"])
         files = sorted(
-            data.get("file_paths", data.get("files_content", {})),
+            self.file_list_data,
             key=lambda p: os.path.basename(p).lower(),
         )
         different_files = set(files) != set(self.file_list_data)
@@ -1524,12 +1822,15 @@ class AppWindow(QMainWindow):
         }
         self.prepared_payload = data.get("prepared_payload")
         self.incidents = data.get("incidents", [])
-        self.device_info = data.get("device_info", {})
-        self.available_dates = data.get("available_dates", [])
+        self.device_info = data.get("device_info", self.device_info)
+        self.available_dates = data.get("available_dates", self.available_dates)
         self.has_analyzed = True
         self.btn_analyze.setToolTip("F5 重新分析")
         self.action_analyze.setText("重新分析")
+        self.btn_analyze.defaultAction().setText("重新分析")
         self._full_report = data.get("report_text", "")
+        self._ai_feedback = data.get("developer_feedback", "")
+        self._ai_sources = data.get("source_text", "")
         self._report_file = data.get("report_path")
         self._report_truncated = data.get("report_truncated", False)
         self.txt_analysis.setPlainText(self._report_preview())
@@ -2108,18 +2409,37 @@ class AppWindow(QMainWindow):
             message += "\n\n失败：\n" + "\n".join(failures[:20])
         QMessageBox.information(self, "本地解密 / 解压结果", message)
 
-    def open_rule_editor(self):
-        try:
-            open_rules_file(rule_config.RULES_PATH)
-            self.statusBar().showMessage("规则文件已打开；保存后重新分析生效")
-        except Exception as ex:
-            QMessageBox.warning(self, "规则编辑", str(ex))
-
     def _complete_report(self):
         path = getattr(self, "_report_file", None)
         if path and Path(path).is_file():
             return Path(path).read_text(encoding="utf-8")
         return getattr(self, "_full_report", self.txt_analysis.toPlainText())
+
+    def copy_ai_sources(self):
+        text = getattr(self, "_ai_sources", "")
+        if not text:
+            self.statusBar().showMessage("暂无已核对的原始日志")
+            return
+        QApplication.clipboard().setText(text)
+        self.statusBar().showMessage("已复制原始日志")
+
+    def copy_ai_feedback(self):
+        text = getattr(self, "_ai_feedback", "")
+        if not text:
+            self.statusBar().showMessage("暂无有原始证据的开发反馈")
+            return
+        QApplication.clipboard().setText(text)
+        self.statusBar().showMessage("已复制开发反馈")
+
+    def show_ai_timeline(self):
+        if not self.incidents:
+            QMessageBox.information(
+                self, "证据时间线", "先完成 AI 分析，且至少有一条可核对的证据。"
+            )
+            return
+        from .evidence_image import show_timeline
+
+        show_timeline(self, self.incidents)
 
     def copy_analysis(self):
         QApplication.clipboard().setText(self._complete_report())

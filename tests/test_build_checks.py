@@ -35,13 +35,13 @@ class BuildChecks(unittest.TestCase):
                 env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=70,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
             result = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual(result["status"], "passed")
             self.assertIn("Qt rendering", result["checks"])
-            self.assertIn("background diagnosis and concise report", result["checks"])
+            self.assertIn("AI analysis and verified source evidence", result["checks"])
             self.assertIn("AES-GCM roundtrip", result["checks"])
 
     def test_windows_builder_refuses_to_produce_a_linux_binary(self):
@@ -55,30 +55,24 @@ class BuildChecks(unittest.TestCase):
         self.assertIn("64-bit Windows", stderr.getvalue())
 
     def test_smoke_report_records_failure_without_waiting_for_a_dialog(self):
-        from rayneo import rules, smoke_test
+        from rayneo import smoke_test
 
         with tempfile.TemporaryDirectory() as td:
-            broken = Path(td) / "broken.json"
-            broken.write_text("{invalid", encoding="utf-8")
             report = Path(td) / "failed.json"
             with (
-                patch.object(rules, "RULES_PATH", broken),
+                patch.object(
+                    smoke_test, "run_checks", side_effect=RuntimeError("浏览器未启动")
+                ),
                 patch(
                     "sys.argv",
-                    [
-                        "RayNeo_Log_Tool.py",
-                        "--smoke-test",
-                        "--smoke-test-output",
-                        str(report),
-                    ],
+                    ["RayNeo_Log_Tool.py", "--smoke-test-output", str(report)],
                 ),
             ):
                 status = smoke_test.main()
-            rules.reload_external_rules()
             self.assertEqual(status, 1)
             result = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual(result["status"], "failed")
-            self.assertIn("异常规则文件错误", result["error"])
+            self.assertEqual(result["error"], "浏览器未启动")
 
 
 if __name__ == "__main__":

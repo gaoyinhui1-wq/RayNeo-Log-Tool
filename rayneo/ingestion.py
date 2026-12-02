@@ -776,8 +776,12 @@ def text_encoding(path):
     """Return the first decoder to try, or None for a binary log."""
     with open(path, "rb") as stream:
         head = stream.read(8192)
+    if head.startswith((b"\xff\xfe\0\0", b"\0\0\xfe\xff")):
+        return "utf-32"
     if head.startswith((b"\xff\xfe", b"\xfe\xff")):
         return "utf-16"
+    if head.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
     if b"\0" in head:
         even = head[0::2].count(0)
         odd = head[1::2].count(0)
@@ -796,18 +800,48 @@ def text_encoding(path):
     return "utf-8-sig"
 
 
-def scan_text_file(path, scan):
-    """Call scan with one streaming decoder, restarting on legacy encodings."""
+def text_decoders(path):
     encoding = text_encoding(path)
     if encoding is None:
+        return ()
+    if encoding == "utf-8-sig":
+        with open(path, "rb") as stream:
+            if not stream.read(3).startswith(b"\xef\xbb\xbf"):
+                return encoding, "gb18030"
+    return (encoding,)
+
+
+def stable_text_encoding(path, cancel=None):
+    """Validate the whole file in bounded chunks before running a stateful scan.
+    Never restart a callback after it has already emitted rows or updated counts.
+    """
+    import codecs
+
+    candidates = text_decoders(path)
+    if not candidates:
         return None
-    errors = "strict" if encoding == "utf-8-sig" else "replace"
-    try:
-        with open(path, encoding=encoding, errors=errors) as stream:
-            return scan(stream)
-    except UnicodeDecodeError:
-        with open(path, encoding="gb18030", errors="replace") as stream:
-            return scan(stream)
+    for candidate in candidates:
+        decoder = codecs.getincrementaldecoder(candidate)(errors="strict")
+        try:
+            with open(path, "rb") as stream:
+                while block := stream.read(1024 * 1024):
+                    if cancel is not None and cancel():
+                        raise InterruptedError()
+                    decoder.decode(block)
+                decoder.decode(b"", final=True)
+            return candidate
+        except UnicodeDecodeError:
+            continue
+    raise UnicodeError("日志编码无法无损识别（UTF-8/UTF-16/UTF-32/GB18030）")
+
+
+def scan_text_file(path, scan, cancel=None):
+    """Use a validated decoder; no duplicate callback or replacement characters."""
+    encoding = stable_text_encoding(path, cancel)
+    if encoding is None:
+        return None
+    with open(path, encoding=encoding, errors="strict") as stream:
+        return scan(stream)
 
 
 def escaped_binary_preview(path, limit=32 * 1024):
@@ -827,14 +861,13 @@ def escaped_binary_preview(path, limit=32 * 1024):
 def read_text_file(path: str):
     """同时识别 UTF-8/UTF-16/GB18030；不要把 UTF-16 的 NUL 误当固件二进制。"""
     try:
-        encoding = text_encoding(path)
-        if encoding is None:
+        candidates = text_decoders(path)
+        if not candidates:
             return _extract_glasses_binary_metadata(path)
-        if encoding != "utf-8-sig":
-            return Path(path).read_text(encoding=encoding, errors="replace")
-        try:
-            return Path(path).read_text(encoding=encoding)
-        except UnicodeDecodeError:
-            return Path(path).read_text(encoding="gb18030", errors="replace")
+        for encoding in candidates:
+            try:
+                return Path(path).read_text(encoding=encoding, errors="strict")
+            except UnicodeDecodeError:
+                continue
     except (OSError, UnicodeError):
         return None

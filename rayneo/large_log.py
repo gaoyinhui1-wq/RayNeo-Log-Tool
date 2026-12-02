@@ -49,7 +49,7 @@ class LargeLogIndex:
                 path, revision, stream.encoding, stream.errors, tuple(anchors), rows + 1
             )
 
-        return scan_text_file(path, scan)
+        return scan_text_file(path, scan, cancelled)
 
     def page(self, line):
         target = min(max(0, line), self.total_lines - 1)
