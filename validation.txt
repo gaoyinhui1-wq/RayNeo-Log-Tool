@@ -1,5 +1,12 @@
-2.4 QA
-Python compileall: PASS
-66 non-Qt regression tests: PASS (including 10 new reliability tests and real Chromium local mock page tests).
-Full suite attempt: 81 reported tests, 3 failures, 11 errors, blocked by absent PyQt6. See QA-full-attempt.txt.
-Windows GUI, live provider pages/accounts, EXE: NOT VERIFIED.
+RayNeo Log Tool 2.4.1
+
+Regression suite: python tools/run_ci_tests.py
+Browser coverage: set RAYNEO_TEST_BROWSER=1 with a Playwright Chromium installed.
+The packaged EXE also runs the browser self-test against a local fixture.
+It exercises two rounds, result return, original line navigation, find-next
+while waiting, cancellation and immediate restart. It does not contact a model
+provider or use an account.
+
+Synthetic benchmark on Linux: 500,000 lines / 77.4 MB, 24 terms.
+2.4 sampling + retrieval: 5.727 s. 2.4.1: 3.181 s. Counts match for all terms.
+Provider login and usage depend on the live site and account.

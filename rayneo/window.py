@@ -1430,6 +1430,8 @@ class AppWindow(QMainWindow):
         self.btn_rules.setToolTip(label)
         if not self._analysis_pending:
             self.lbl_status.setText("准备就绪")
+            self.lbl_status.setToolTip("")
+            self.statusBar().clearMessage()
 
     def _get_provider_store(self):
         if self._provider_store is None:

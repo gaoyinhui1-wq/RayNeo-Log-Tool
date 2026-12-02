@@ -3,9 +3,10 @@ setlocal
 chcp 65001 >nul
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
+set "RAYNEO_TEST_BROWSER=1"
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" (
- echo Run start.bat first.
+ echo Run install.bat first.
  pause
  exit /b 1
 )

@@ -116,8 +116,12 @@ def run_checks():
                         mode="全部日志", points=[], start=None, end=None, minutes=10
                     ),
                 )
+                window.lbl_status.setToolTip("GPT 套餐授权额度已用完")
+                window.statusBar().showMessage("GPT 套餐授权额度已用完")
                 window.combo_provider.setCurrentText("豆包")
                 assert all(not action.isVisible() for action in window._plan_actions)
+                assert not window.lbl_status.toolTip()
+                assert not window.statusBar().currentMessage()
                 assert [
                     window.combo_access.itemText(i)
                     for i in range(window.combo_access.count())
